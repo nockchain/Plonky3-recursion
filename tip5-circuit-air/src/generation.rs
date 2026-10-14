@@ -23,38 +23,38 @@ use crate::tip5_spec::{
 const BYTE_BLOCK: usize = BBITS + CBITS + QBITS;
 const SPLIT_BLOCK: usize = NS * NBYTES * BYTE_BLOCK;
 #[inline]
-fn rb(r: usize) -> usize {
+const fn rb(r: usize) -> usize {
     STATE_SIZE + r * crate::air::ROUND_GROUP
 }
 #[inline]
-fn bbit(r: usize, t: usize, k: usize, i: usize) -> usize {
+const fn bbit(r: usize, t: usize, k: usize, i: usize) -> usize {
     rb(r) + (t * NBYTES + k) * BYTE_BLOCK + i
 }
 #[inline]
-fn cbit(r: usize, t: usize, k: usize, i: usize) -> usize {
+const fn cbit(r: usize, t: usize, k: usize, i: usize) -> usize {
     rb(r) + (t * NBYTES + k) * BYTE_BLOCK + BBITS + i
 }
 #[inline]
-fn qbit(r: usize, t: usize, k: usize, i: usize) -> usize {
+const fn qbit(r: usize, t: usize, k: usize, i: usize) -> usize {
     rb(r) + (t * NBYTES + k) * BYTE_BLOCK + BBITS + CBITS + i
 }
 #[inline]
-fn inv_col(r: usize, t: usize) -> usize {
+const fn inv_col(r: usize, t: usize) -> usize {
     rb(r) + SPLIT_BLOCK + t
 }
 #[inline]
-fn x2_col(r: usize, j: usize) -> usize {
+const fn x2_col(r: usize, j: usize) -> usize {
     rb(r) + SPLIT_BLOCK + NS + (j - NS)
 }
 #[inline]
-fn x3_col(r: usize, j: usize) -> usize {
+const fn x3_col(r: usize, j: usize) -> usize {
     rb(r) + SPLIT_BLOCK + NS + (STATE_SIZE - NS) + (j - NS)
 }
 
 const P: u128 = P_GOLDILOCKS as u128;
 
 #[inline]
-fn modpow(mut base: u128, mut exp: u128) -> u128 {
+const fn modpow(mut base: u128, mut exp: u128) -> u128 {
     base %= P;
     let mut acc = 1u128;
     while exp > 0 {
@@ -70,17 +70,17 @@ fn modpow(mut base: u128, mut exp: u128) -> u128 {
 /// Field inverse mod p (0 ↦ 0; only used for the §4.6 guard witness,
 /// where the value is unconstrained when `g == 0`).
 #[inline]
-fn finv(a: u128) -> u128 {
+const fn finv(a: u128) -> u128 {
     let a = a % P;
     if a == 0 { 0 } else { modpow(a, P - 2) }
 }
 
 #[inline]
-fn fmul(a: u64, b: u64) -> u64 {
+const fn fmul(a: u64, b: u64) -> u64 {
     ((a as u128) * (b as u128) % P) as u64
 }
 #[inline]
-fn fadd(a: u64, b: u64) -> u64 {
+const fn fadd(a: u64, b: u64) -> u64 {
     (((a as u128) + (b as u128)) % P) as u64
 }
 
@@ -90,8 +90,8 @@ fn fadd(a: u64, b: u64) -> u64 {
 /// (its L-images, recompositions, and the entire downstream 5-round
 /// permutation are recomputed from it) so **every** constraint stays
 /// satisfied *except* the paper §4.6 canonical guard when `override0`
-/// is a non-canonical (`≥ p`) alias — isolating exactly the forgery
-/// vector that guard exists to block.
+/// is a noncanonical (`≥ p`) alias, so the test isolates rejection by the
+/// canonical-decomposition guard.
 #[doc(hidden)]
 #[allow(dead_code)]
 pub fn generate_trace_rows_with_lane0_override(
@@ -131,8 +131,8 @@ fn generate_inner(
         };
 
         // input columns
-        for lane in 0..STATE_SIZE {
-            set(&mut values, lane, inp[lane]);
+        for (lane, &input) in inp.iter().enumerate() {
+            set(&mut values, lane, input);
         }
 
         let mut state = *inp;
@@ -154,7 +154,7 @@ fn generate_inner(
                         let u = b + 1;
                         u * u * u
                     };
-                    debug_assert_eq!((cube - 1) % 257, c, "C2.0 identity must hold");
+                    debug_assert_eq!((cube - 1) % 257, c, "byte lookup identity must hold");
                     let q = (cube - 1) / 257;
                     cbytes[k] = c as u8;
                     for i in 0..BBITS {
@@ -186,8 +186,8 @@ fn generate_inner(
             }
 
             // A columns
-            for i in 0..STATE_SIZE {
-                set(&mut values, a_col(r, i), a[i]);
+            for (i, &ai) in a.iter().enumerate() {
+                set(&mut values, a_col(r, i), ai);
             }
 
             // MDS + round constants → ROUT (= next round input)

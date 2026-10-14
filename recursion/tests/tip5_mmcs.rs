@@ -1,23 +1,32 @@
 use p3_batch_stark::ProverData;
 use p3_circuit::ops::{Tip5Config, Tip5Goldilocks, generate_tip5_trace, perm_private_data};
 use p3_circuit::{Circuit, CircuitBuilder, CircuitError, CircuitRunner, NonPrimitiveOpId, Traces};
-use p3_circuit_prover::batch_stark_prover::{tip5_air_builders, tip5_preprocessor};
+use p3_circuit_prover::batch_stark_prover::{
+    CircuitProofLayout, GoldilocksTip5BatchStarkProofMetadata, TableProver, Tip5Prover,
+    tip5_air_builders, tip5_preprocessor,
+};
 use p3_circuit_prover::common::{NpoPreprocessor, get_airs_and_degrees_with_prep};
 use p3_circuit_prover::config::{
     self, GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_LOG_BLOWUP,
     GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_LOG_FINAL_POLY_LEN, GoldilocksTipsConfig,
 };
 use p3_circuit_prover::{BatchStarkProver, CircuitProverData, ConstraintProfile, TablePacking};
-use p3_commit::Mmcs;
+use p3_commit::{ExtensionMmcs, Mmcs};
 use p3_field::PrimeCharacteristicRing;
+use p3_fri::FriParameters;
 use p3_goldilocks::Goldilocks;
 use p3_matrix::Matrix;
 use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::MerkleTreeMmcs;
-use p3_recursion::Target;
+use p3_recursion::pcs::fri::{
+    FriProofTargets, InputProofTargets, MerkleCapTargets, RecExtensionValMmcs, RecValMmcs, Witness,
+};
 use p3_recursion::pcs::verify_batch_circuit;
+use p3_recursion::shape::plan_batch_proof_shape;
+use p3_recursion::{BatchProofTargets, Target};
 use p3_symmetric::{PaddingFreeSponge, TruncatedPermutation};
 use p3_tip5_circuit_air::Tip5Perm;
+use p3_uni_stark::StarkGenericConfig;
 
 const TIP5_WIDTH: usize = 16;
 const TIP5_RATE: usize = 10;
@@ -27,8 +36,20 @@ type F = Goldilocks;
 type Tip5Hash = PaddingFreeSponge<Tip5Perm, TIP5_WIDTH, TIP5_RATE, TIP5_DIGEST>;
 type Tip5Compress = TruncatedPermutation<Tip5Perm, 2, TIP5_DIGEST, TIP5_WIDTH>;
 type Tip5Mmcs = MerkleTreeMmcs<F, F, Tip5Hash, Tip5Compress, 2, TIP5_DIGEST>;
+type EF = <GoldilocksTipsConfig as StarkGenericConfig>::Challenge;
+type RecursiveTip5Mmcs = RecValMmcs<F, TIP5_DIGEST, Tip5Hash, Tip5Compress, F>;
+type RecursiveTip5FriMmcs = RecExtensionValMmcs<F, EF, TIP5_DIGEST, RecursiveTip5Mmcs>;
+type RecursiveTip5Fri = FriProofTargets<
+    F,
+    EF,
+    RecursiveTip5FriMmcs,
+    InputProofTargets<F, EF, RecursiveTip5Mmcs>,
+    Witness<F>,
+>;
+type RecursiveTip5Batch =
+    BatchProofTargets<GoldilocksTipsConfig, MerkleCapTargets<F, TIP5_DIGEST>, RecursiveTip5Fri>;
 
-fn tip5_mmcs(cap_height: usize) -> Tip5Mmcs {
+const fn tip5_mmcs(cap_height: usize) -> Tip5Mmcs {
     let perm = Tip5Perm;
     Tip5Mmcs::new(Tip5Hash::new(perm), Tip5Compress::new(perm), cap_height)
 }
@@ -151,6 +172,70 @@ fn prove_tip5_tables(circuit: &Circuit<F>, traces: &Traces<F>) {
     let prover_data = ProverData::from_airs_and_degrees(&stark_config, &airs, &degrees);
     let circuit_prover_data =
         CircuitProverData::new(prover_data, primitive_columns, non_primitive_columns);
+    let verifier_only = circuit_prover_data.clone_verifier_only();
+    assert!(verifier_only.primitive_columns.is_empty());
+    assert!(verifier_only.non_primitive_columns.is_empty());
+    assert!(
+        verifier_only
+            .prover_data
+            .prover_only
+            .preprocessed_prover_data
+            .is_none()
+    );
+    assert!(
+        circuit_prover_data
+            .prover_data
+            .prover_only
+            .preprocessed_prover_data
+            .is_some()
+    );
+    assert!(
+        circuit_prover_data
+            .primitive_columns
+            .iter()
+            .any(|column| !column.is_empty())
+    );
+    assert!(
+        p3_circuit_prover::batch_stark_prover::common_preprocessed_binding_eq(
+            verifier_only.common_data(),
+            circuit_prover_data.common_data()
+        )
+    );
+    assert_eq!(
+        format!("{:?}", verifier_only.common_data().lookups),
+        format!("{:?}", circuit_prover_data.common_data().lookups)
+    );
+    let mmcs = tip5_mmcs(config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_CAP_HEIGHT);
+    let fri = FriParameters {
+        log_blowup: config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_LOG_BLOWUP,
+        log_final_poly_len: config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_LOG_FINAL_POLY_LEN,
+        max_log_arity: config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_MAX_LOG_ARITY,
+        num_queries: config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_NUM_QUERIES,
+        commit_proof_of_work_bits: config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_COMMIT_POW_BITS,
+        query_proof_of_work_bits: config::GOLDILOCKS_TIP5_RECURSIVE_PURE_QUERY_QUERY_POW_BITS,
+        mmcs: ExtensionMmcs::<F, EF, _>::new(mmcs.clone()),
+    };
+    let planned_shape = plan_batch_proof_shape(
+        &stark_config,
+        &airs,
+        circuit_prover_data.common_data(),
+        &degrees,
+        &fri,
+        &mmcs,
+        &mmcs,
+    )
+    .expect("plan genuine Tip5 batch shape");
+    let plugins: Vec<Box<dyn TableProver<GoldilocksTipsConfig>>> = vec![Box::new(Tip5Prover::new(
+        Tip5Config::GOLDILOCKS_W16,
+        ConstraintProfile::Standard,
+    ))];
+    let layout = CircuitProofLayout::from_circuit::<F, 1>(circuit, &table_packing, &plugins)
+        .expect("plan compiled circuit metadata");
+    let planned_metadata = GoldilocksTip5BatchStarkProofMetadata::from_layout(
+        layout,
+        circuit_prover_data.common_data(),
+    )
+    .expect("bind real preprocessing");
     let mut prover = BatchStarkProver::new(stark_config).with_table_packing(table_packing);
     prover.register_tip5_table::<1>(Tip5Config::GOLDILOCKS_W16);
     let proof = prover
@@ -159,6 +244,16 @@ fn prove_tip5_tables(circuit: &Circuit<F>, traces: &Traces<F>) {
     prover
         .verify_all_tables::<F>(&proof)
         .expect("verify Tip5 MMCS circuit tables");
+    assert_eq!(
+        planned_shape,
+        RecursiveTip5Batch::shape(&proof.proof),
+        "witness-free dimensions must equal genuine proof dimensions"
+    );
+    assert_eq!(
+        postcard::to_allocvec(&planned_metadata).unwrap(),
+        postcard::to_allocvec(&GoldilocksTip5BatchStarkProofMetadata::from_proof(&proof)).unwrap(),
+        "compiled operation metadata must equal metadata emitted by the actual prover"
+    );
 }
 
 #[test]

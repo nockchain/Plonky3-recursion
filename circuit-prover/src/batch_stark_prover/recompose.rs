@@ -144,6 +144,35 @@ where
         self.lanes
     }
 
+    fn plan_table_entry(
+        &self,
+        logical_ops: usize,
+        packing: &TablePacking,
+    ) -> Result<NonPrimitiveTableEntry<SC>, String> {
+        let op_type = if self.coeff_lookups {
+            NpoTypeId::recompose_with_coeff_lookups()
+        } else {
+            NpoTypeId::recompose()
+        };
+        let lanes = packing
+            .npo_lanes(&op_type)
+            .or_else(|| {
+                if self.coeff_lookups {
+                    packing.npo_lanes(&NpoTypeId::recompose())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(self.lanes);
+        Ok(NonPrimitiveTableEntry {
+            op_type,
+            rows: logical_ops,
+            lanes,
+            public_values: Vec::new(),
+            air_variant: super::AirVariant::Baseline,
+        })
+    }
+
     impl_table_prover_batch_instances_from_base!(batch_instance_base);
 
     fn batch_air_from_table_entry(

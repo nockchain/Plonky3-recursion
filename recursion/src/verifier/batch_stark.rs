@@ -194,14 +194,10 @@ where
     )
 }
 
-/// Build and attach a recursive verifier circuit for a circuit-prover [`BatchStarkProof`].
-///
-/// This reconstructs the circuit table AIRs from the proof metadata (rows + packing) so callers
-/// don't need to pass `circuit_airs` explicitly. Returns the allocated input builder to pack
-/// public inputs afterwards.
+/// Shared AIR reconstruction for honest-proof allocation and witness-free setup.
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
-pub fn verify_p3_batch_proof_circuit<
+fn verify_p3_batch_metadata_with_allocator<
     SC: StarkGenericConfig + 'static,
     Comm: Recursive<
             SC::Challenge,
@@ -218,12 +214,16 @@ pub fn verify_p3_batch_proof_circuit<
 >(
     config: &SC,
     circuit: &mut CircuitBuilder<SC::Challenge>,
-    proof: &p3_circuit_prover::batch_stark_prover::BatchStarkProof<SC>,
+    proof: p3_circuit_prover::batch_stark_prover::BatchStarkProofMetadataRef<'_, SC>,
     pcs_params: &PcsVerifierParams<SC, InputProof, OpeningProof, Comm>,
-    common_data: &CommonData<SC>,
+    _common_data: &CommonData<SC>,
     lookup_gadget: &LG,
     challenger_perm_config: CP,
     non_primitive_provers: &[Box<dyn TableProver<SC>>],
+    allocate: impl FnOnce(
+        &mut CircuitBuilder<SC::Challenge>,
+        &[usize],
+    ) -> BatchStarkVerifierInputsBuilder<SC, Comm, OpeningProof>,
 ) -> Result<
     (
         BatchStarkVerifierInputsBuilder<SC, Comm, OpeningProof>,
@@ -320,20 +320,15 @@ where
                 "primitive public binding count overflows usize".to_string(),
             )
         })?;
-    for entry in &proof.non_primitives {
+    for entry in proof.non_primitives {
         air_public_counts.push(entry.public_values.len());
     }
-    let mut verifier_inputs = BatchStarkVerifierInputsBuilder::<SC, Comm, OpeningProof>::allocate(
-        circuit,
-        &proof.proof,
-        common_data,
-        &air_public_counts,
-    );
+    let mut verifier_inputs = allocate(circuit, &air_public_counts);
 
-    // Rebuild the lookup contexts from the reconstructed (audited) AIRs instead of trusting
-    // the proof-supplied `common.lookups`, which drives the CTL folding, aux width, and
-    // challenge layout. For an honest proof these are identical (both derived from the same
-    // AIRs); a malformed or malicious lookup set is now ignored rather than believed.
+    // Derive lookup contexts from the verifier-reconstructed AIRs.
+    // These contexts determine CTL folding, auxiliary width, and challenge
+    // layout; proof-supplied `common.lookups` is not verifier authority.
+    // For valid proofs, both descriptions derive from the same AIRs.
     verifier_inputs.common_data.lookups = circuit_airs
         .iter()
         .map(|air| {
@@ -367,6 +362,153 @@ where
     )?;
 
     Ok((verifier_inputs, mmcs_op_ids))
+}
+
+/// Build the verifier from a genuine proof, preserving the proof-body validation boundary.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn verify_p3_batch_proof_circuit<
+    SC: StarkGenericConfig + 'static,
+    Comm: Recursive<
+            SC::Challenge,
+            Input = <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment,
+        > + Clone
+        + ObservableCommitment,
+    InputProof: Recursive<SC::Challenge>,
+    OpeningProof: Recursive<SC::Challenge, Input = <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Proof>,
+    LG: RecursiveLookupGadget<SC::Challenge>,
+    CP: ChallengerPermConfig,
+    const WIDTH: usize,
+    const RATE: usize,
+    const TRACE_D: usize,
+>(
+    config: &SC,
+    circuit: &mut CircuitBuilder<SC::Challenge>,
+    proof: &p3_circuit_prover::batch_stark_prover::BatchStarkProof<SC>,
+    pcs_params: &PcsVerifierParams<SC, InputProof, OpeningProof, Comm>,
+    common_data: &CommonData<SC>,
+    lookup_gadget: &LG,
+    challenger_perm_config: CP,
+    non_primitive_provers: &[Box<dyn TableProver<SC>>],
+) -> Result<
+    (
+        BatchStarkVerifierInputsBuilder<SC, Comm, OpeningProof>,
+        Vec<NonPrimitiveOpId>,
+    ),
+    VerificationError,
+>
+where
+    SC::Pcs: RecursivePcs<
+            SC,
+            InputProof,
+            OpeningProof,
+            Comm,
+            <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Domain,
+        >,
+    Val<SC>: PrimeField64,
+    SC::Challenge: ExtensionField<Val<SC>> + PrimeCharacteristicRing + ExtractBinomialW<Val<SC>>,
+    <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Domain: Clone,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
+        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
+{
+    proof
+        .validate()
+        .map_err(|e| VerificationError::InvalidProofShape(e.to_string()))?;
+    verify_p3_batch_metadata_with_allocator::<
+        SC,
+        Comm,
+        InputProof,
+        OpeningProof,
+        LG,
+        CP,
+        WIDTH,
+        RATE,
+        TRACE_D,
+    >(
+        config,
+        circuit,
+        proof.as_metadata(),
+        pcs_params,
+        common_data,
+        lookup_gadget,
+        challenger_perm_config,
+        non_primitive_provers,
+        |c, counts| BatchStarkVerifierInputsBuilder::allocate(c, &proof.proof, common_data, counts),
+    )
+}
+
+/// Build identical verifier constraints from canonical metadata and structural proof dimensions.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn verify_p3_batch_metadata_circuit<
+    SC: StarkGenericConfig + 'static,
+    Comm: crate::shape::StructuralRecursive<
+            SC::Challenge,
+            Input = <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment,
+        > + Clone
+        + ObservableCommitment,
+    InputProof: Recursive<SC::Challenge>,
+    OpeningProof: crate::shape::StructuralRecursive<
+            SC::Challenge,
+            Input = <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Proof,
+        >,
+    LG: RecursiveLookupGadget<SC::Challenge>,
+    CP: ChallengerPermConfig,
+    const WIDTH: usize,
+    const RATE: usize,
+    const TRACE_D: usize,
+>(
+    config: &SC,
+    circuit: &mut CircuitBuilder<SC::Challenge>,
+    metadata: p3_circuit_prover::batch_stark_prover::BatchStarkProofMetadataRef<'_, SC>,
+    shape: &crate::shape::BatchProofShape,
+    pcs_params: &PcsVerifierParams<SC, InputProof, OpeningProof, Comm>,
+    common_data: &CommonData<SC>,
+    lookup_gadget: &LG,
+    challenger_perm_config: CP,
+    non_primitive_provers: &[Box<dyn TableProver<SC>>],
+) -> Result<
+    (
+        BatchStarkVerifierInputsBuilder<SC, Comm, OpeningProof>,
+        Vec<NonPrimitiveOpId>,
+    ),
+    VerificationError,
+>
+where
+    SC::Pcs: RecursivePcs<
+            SC,
+            InputProof,
+            OpeningProof,
+            Comm,
+            <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Domain,
+        >,
+    Val<SC>: PrimeField64,
+    SC::Challenge: ExtensionField<Val<SC>> + PrimeCharacteristicRing + ExtractBinomialW<Val<SC>>,
+    <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Domain: Clone,
+    SymbolicExpressionExt<Val<SC>, SC::Challenge>:
+        Algebra<SymbolicExpression<Val<SC>>> + Algebra<SC::Challenge>,
+{
+    verify_p3_batch_metadata_with_allocator::<
+        SC,
+        Comm,
+        InputProof,
+        OpeningProof,
+        LG,
+        CP,
+        WIDTH,
+        RATE,
+        TRACE_D,
+    >(
+        config,
+        circuit,
+        metadata,
+        pcs_params,
+        common_data,
+        lookup_gadget,
+        challenger_perm_config,
+        non_primitive_provers,
+        |c, counts| {
+            BatchStarkVerifierInputsBuilder::allocate_from_shape(c, shape, common_data, counts)
+        },
+    )
 }
 
 /// Verify a batch-STARK proof inside a recursive circuit.

@@ -1979,8 +1979,8 @@ mod test {
 
     /// When the Merkle cap spans the entire tree (`cap_height == log_max_height`), the
     /// authentication path is empty (`path_depth == 0`) and the leaf digest is itself the
-    /// committed root. Regression test: this used to apply a spurious compression and
-    /// produce a witness conflict during MMCS verification.
+    /// committed root. No compression step is performed when the leaf digest is the
+    /// committed root.
     #[test]
     fn lifted_verify_full_cap_no_path() {
         init_logger();

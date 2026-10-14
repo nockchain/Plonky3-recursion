@@ -12,6 +12,7 @@ pub mod pcs;
 pub mod prelude;
 pub mod public_inputs;
 pub mod recursion;
+pub mod shape;
 pub mod traits;
 pub mod types;
 pub mod verifier;

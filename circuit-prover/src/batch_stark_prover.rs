@@ -60,7 +60,9 @@ use crate::config::{
 use crate::constraint_profile::ConstraintProfile;
 use crate::field_params::ExtractBinomialW;
 mod dynamic_air;
+mod layout;
 mod packing;
+pub use layout::{BatchStarkProofMetadataRef, CircuitProofLayout};
 mod poseidon1;
 mod poseidon2;
 mod recompose;
@@ -272,6 +274,9 @@ pub enum AirVariant {
     Optimized = 1,
 }
 
+/// Primitive ALU default shared by real proving and witness-free metadata planning.
+pub(crate) const DEFAULT_ALU_VARIANT: AirVariant = AirVariant::Optimized;
+
 /// Metadata describing a non-primitive table inside a batch proof.
 ///
 /// Every non-primitive dynamic plugin produces exactly one `NonPrimitiveTableEntry`
@@ -351,7 +356,7 @@ where
     }
 }
 
-fn validate_proof_instance_counts<SC: StarkGenericConfig>(
+const fn validate_proof_instance_counts<SC: StarkGenericConfig>(
     proof: &BatchProof<SC>,
 ) -> Result<usize, ProofMetadataError> {
     let opened_values = proof.opened_values.instances.len();
@@ -545,7 +550,7 @@ mod serde_verifier_prover_data {
     }
 }
 
-fn empty_alu_schedule_cache<F>() -> AluScheduleCache<F> {
+const fn empty_alu_schedule_cache<F>() -> AluScheduleCache<F> {
     Mutex::new(None)
 }
 
@@ -613,6 +618,22 @@ impl<SC: StarkGenericConfig> CircuitProverData<SC> {
         &self.prover_data.common
     }
 
+    /// Clone the complete verifier common data without cloning preprocessing traces or PCS trees.
+    ///
+    /// The source remains usable for proving. Lookup descriptors are preserved in memory;
+    /// the existing serialized verifier format continues to omit them and rebuild them from AIRs.
+    #[must_use]
+    pub fn clone_verifier_only(&self) -> Self {
+        Self::new(
+            ProverData {
+                common: clone_common_data(&self.prover_data.common),
+                prover_only: ProverOnlyData::empty(),
+            },
+            Vec::new(),
+            NonPrimitivePreprocessedMap::default(),
+        )
+    }
+
     /// Drop the raw preprocessed columns while keeping verifier-side common data.
     #[must_use]
     pub fn into_verifier_only(mut self) -> Self {
@@ -636,6 +657,18 @@ impl<SC: StarkGenericConfig> CircuitProverData<SC> {
 /// impl<SC> TableProver<SC> for MyPlugin {
 ///     fn op_type(&self) -> NpoTypeId {
 ///         NpoTypeId::Poseidon2Perm(Poseidon2Config::BABY_BEAR_D4_W16)
+///     }
+///
+///     fn plan_table_entry(&self, logical_ops: usize, packing: &TablePacking)
+///         -> Result<NonPrimitiveTableEntry<SC>, String>
+///     {
+///         Ok(NonPrimitiveTableEntry {
+///             op_type: self.op_type(),
+///             rows: logical_ops.next_power_of_two().max(packing.min_trace_height().next_power_of_two()),
+///             lanes: 1,
+///             public_values: Vec::new(),
+///             air_variant: AirVariant::Baseline,
+///         })
 ///     }
 ///
 ///     impl_table_prover_batch_instances_from_base!(batch_instance_base);
@@ -1172,6 +1205,7 @@ impl GoldilocksBlake3PathPrunedCompactBatchStarkProofBody {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct GoldilocksBlake3PathPrunedCompactVerifierContext<'a> {
     pub metadata: &'a GoldilocksBlake3BatchStarkProofMetadata,
     pub canonical_setup: &'a CircuitProverData<GoldilocksBlake3Config>,
@@ -1900,7 +1934,7 @@ where
         Self {
             config,
             table_packing: TablePacking::default(),
-            alu_variant: AirVariant::Optimized,
+            alu_variant: DEFAULT_ALU_VARIANT,
             non_primitive_provers: Vec::new(),
             debug_lookups: false,
         }

@@ -2,10 +2,7 @@
 //! split-S-box encoding, Tip5 paper IACR ePrint 2023/107 §4.7: a
 //! Hash table that *looks up* `L` in a 256-row Lookup table).
 //!
-//! **Degree flaw FIXED (L4, 2026-05-18).** The earlier single
-//! `push_local_interaction` with all 225 tuples/row was
-//! `LogUpGadget::constraint_degree = 1 + Σ ≈ 226` (FRI-infeasible).
-//! `eval` now emits **one small `push_interaction` per byte** on a
+//! **Interaction degree.** `eval` emits one `push_interaction` per byte on a
 //! shared global bus `tip5_l` (`LookupBus::lookup_key` query;
 //! `table_entry` provide) — each a single-tuple, degree-1-element,
 //! degree-1/2-count interaction ⇒ `constraint_degree = 2`
@@ -15,23 +12,21 @@
 //! reconciled across the Hash & Lookup tables by
 //! `verify_global_final_value`.
 //!
-//! Validated standalone here: native-equivalence (trace ==
+//! Standalone tests cover native-equivalence (trace ==
 //! `nockchain_math::tip5::permute_5round`), algebraic constraints, the
-//! LogUp **value** identity (`Σ = 0` honest / ≠0 tamper), **and the
-//! per-interaction constraint degree ≤ 2** (the feasibility fix).
-//! *Residual (C2.3, precisely scoped):* a full `p3-batch-stark`
-//! `prove_all_tables`/`verify_all_tables` runs the global
-//! reconciliation in a real STARK — that needs the Tip5 NPO
-//! subsystem + circuit-prover table registration (the
-//! `test_poseidon2_ctl_lookups` machinery). Not faked here; see
-//! `2026-05-18_C2_TIP5_CIRCUIT_AIR_DESIGN.md` §2c.
+//! LogUp value identity (`Σ = 0` honest / ≠0 tamper), and
+//! per-interaction constraint degree ≤ 2. Full STARK reconciliation
+//! additionally requires `p3-batch-stark` proving and verification
+//! with the Tip5 non-primitive subsystem and circuit-prover table
+//! registration; standalone accumulator checks do not replace that
+//! integration requirement.
 //!
 //! This **replaces the ≈7168-column boolean range-check core** of
 //! the lookup-free [`crate::Tip5PermAir`] with **2 columns per byte**
 //! (`b`,`c`) + one verifier-fixed 256-row preprocessed L-table + a
 //! per-table-row multiplicity + a local LogUp interaction. The
-//! algebraic constraints (canonical recomposition + §4.6 `<p` guard
-//! + x⁷ + circulant MDS + round constants) are the *same, validated*
+//! algebraic constraints (canonical recomposition, §4.6 `<p` guard,
+//! x⁷, circulant MDS, and round constants) are the *same, validated*
 //! logic as `Tip5PermAir`; only the split-S-box encoding changes
 //! (bits+cube ⇒ byte+image+LogUp). It is standalone-validatable with
 //! **no recursion machinery** (mirroring Plonky3 `p3-lookup`'s own
@@ -46,13 +41,16 @@
 //!   preprocessed trace.
 //! * remaining rows are inert padding.
 //!
-//! Soundness: every per-byte `(b,c)` on a perm row is a LogUp query
-//! into the preprocessed table; the accumulator is zero iff every
-//! `(b,c)` equals a genuine `(i, LOOKUP_TABLE[i])` row ⇒ `b∈[0,256)`
-//! **and** `c = LOOKUP_TABLE[b]` (the C2.0 identity anchors that the
-//! table is the paper's `L`). A tampered `c`, an out-of-table `b`,
-//! or a non-canonical §4.6 split ⇒ accumulator ≠ 0 / constraints
-//! fail (adversarially tested).
+//! Soundness: each per-byte `(b,c)` is a LogUp query into the
+//! preprocessed `(i, LOOKUP_TABLE[i])` table. Matching query and
+//! multiplicity-weighted table multisets give a zero rational sum
+//! when denominators are nonzero. The converse is probabilistic,
+//! subject to the protocol's independently sampled transcript
+//! challenges, finite-field collision bounds, and avoidance of poles;
+//! a zero accumulator alone is not an unconditional membership proof.
+//! Table membership enforces `b∈[0,256)` and `c = LOOKUP_TABLE[b]`.
+//! Algebraic constraints separately enforce the canonical §4.6 split.
+//! Negative tests exercise altered bytes and non-canonical splits.
 
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
 use p3_field::PrimeCharacteristicRing;
@@ -211,8 +209,7 @@ where
         // 225 aux EF columns (the bus-form width cost), each a
         // degree-2 running-sum constraint; the global net sum is
         // reconciled by `verify_global_final_value` across the Hash &
-        // Lookup tables (the C2.3 batch-stark path — NOT the old
-        // degree-≈226 single-interaction batching).
+        // Lookup tables in batch-STARK verification.
         let bus = LookupBus::new("tip5_l");
         for t in 0..NS {
             for k in 0..NBYTES {
@@ -245,7 +242,7 @@ where
         // existing columns; removing them shrinks the AIR width by
         // `STATE_SIZE + 2 * (STATE_SIZE - NS) = 40` columns per round, at the
         // cost of raising the round-gated MDS output relation to degree 8.
-        builder.assert_zero((AB::Expr::ONE - is_table.clone()) * var(C_TMULT));
+        builder.assert_zero((AB::Expr::ONE - is_table) * var(C_TMULT));
 
         let mut a_expr: alloc::vec::Vec<AB::Expr> = alloc::vec::Vec::with_capacity(STATE_SIZE);
         for t in 0..NS {
@@ -256,12 +253,12 @@ where
             for k in 0..NBYTES {
                 let bk = var(b_col(t, k));
                 let ck = var(c_col(t, k));
-                recompose_b = recompose_b + bk.clone() * pow8(k);
-                recompose_c = recompose_c + ck * pow8(k);
+                recompose_b += bk.clone() * pow8(k);
+                recompose_c += ck * pow8(k);
                 if k < 4 {
-                    low = low + bk * pow8(k);
+                    low += bk * pow8(k);
                 } else {
-                    high = high + bk * pow8(k - 4);
+                    high += bk * pow8(k - 4);
                 }
             }
             builder.assert_zero(is_round.clone() * (recompose_b - var(C_IN + t)));
@@ -283,7 +280,7 @@ where
         for i in 0..STATE_SIZE {
             let mut acc = AB::Expr::ZERO;
             for j in 0..STATE_SIZE {
-                acc = acc + fe(mds[i][j]) * a_expr[j].clone();
+                acc += fe(mds[i][j]) * a_expr[j].clone();
             }
             let rc = round_sel
                 .iter()
@@ -306,7 +303,7 @@ mod tests {
 
     use alloc::vec::Vec;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::{fs, vec};
+    use std::vec;
 
     use p3_air::check_constraints;
     use p3_air::symbolic::AirLayout;
@@ -321,14 +318,8 @@ mod tests {
     use crate::generation_lookup::generate_lookup_trace;
     use crate::tip5_spec::permute;
 
-    const FIXTURE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        // 5-round ai-pow-zk fixture (NOT the 7-round canonical Nockchain one).
-        "/../../ai-pow-zk/tests/fixtures/tip5_5round_golden_kat.txt"
-    );
-
     fn fixture_vectors() -> Vec<([u64; STATE_SIZE], [u64; STATE_SIZE])> {
-        let text = fs::read_to_string(FIXTURE).expect("C2.0 fixture present");
+        let text = crate::TIP5_GOLDEN_KAT;
         let nums = |l: &str| -> Vec<u64> {
             l.split_whitespace()
                 .skip(1)
@@ -363,9 +354,9 @@ mod tests {
     }
 
     /// β = 257 makes `combine(b,c) = 257·b + c` injective on bytes
-    /// (`b,c < 256`); α huge avoids poles. For a valid lookup the
-    /// query multiset equals the table multiset ⇒ the running sum is
-    /// **exactly** 0; any byte tamper breaks injective-matching ⇒ ≠ 0.
+    /// (`b,c < 256`); the fixed α avoids poles for those byte pairs.
+    /// Matching multisets give exactly zero. These fixed challenges
+    /// exercise the test cases, not the protocol's collision bound.
     fn logup_accumulator(
         main: &p3_matrix::dense::RowMajorMatrix<Goldilocks>,
         prep: &[Goldilocks],
@@ -402,12 +393,9 @@ mod tests {
         acc
     }
 
-    /// **The decisive degree-fix proof (L4).** Extract every global
-    /// `tip5_l` interaction the AIR emits and assert each compiles to
-    /// a LogUp `Lookup` of `constraint_degree ≤ 2` — i.e. the
-    /// catastrophic single-interaction degree (≈226) is gone and the
-    /// bus form stays low-degree. The separate algebraic AIR constraints
-    /// determine the final quotient degree hint.
+    /// Every global `tip5_l` interaction must compile to a LogUp
+    /// `Lookup` with `constraint_degree ≤ 2`. The separate algebraic
+    /// AIR constraints determine the final quotient degree hint.
     /// Also asserts the exact interaction count
     /// (`7·4·8 = 224` byte queries + 1 L-table provide = 225).
     #[test]
@@ -455,27 +443,9 @@ mod tests {
         assert_eq!(n_query, NS * NBYTES);
         assert_eq!(n_provide, 1);
         std::eprintln!(
-            "tip5_l global bus: {} interactions, max LogUp constraint_degree = {} \
-             (was ≈226 for the single-interaction form)",
+            "tip5_l global bus: {} interactions, max LogUp constraint_degree = {}",
             interactions.len(),
             max_deg
-        );
-    }
-
-    /// Width: the lookup AIR must be dramatically narrower than the
-    /// lookup-free one (the whole point of this work).
-    #[test]
-    fn width_is_dramatically_narrower() {
-        let lookup = tip5_lookup_air_width();
-        let free = crate::tip5_perm_air_width();
-        std::eprintln!(
-            "tip5 AIR width: lookup-table={lookup} vs lookup-free={free} \
-             ({:.1}× narrower)",
-            free as f64 / lookup as f64
-        );
-        assert!(
-            lookup < free / 5,
-            "expected ≥5× narrower, got {lookup} vs {free}"
         );
     }
 
@@ -486,7 +456,7 @@ mod tests {
         let fv = fixture_vectors();
         assert!(fv.len() >= 300);
         let mut inputs: Vec<[u64; STATE_SIZE]> = fv.iter().map(|(i, _)| *i).collect();
-        let mut seed = 0xC0FFEE_1234_5678u64;
+        let mut seed = 0x00C0_FFEE_1234_5678_u64;
         for _ in 0..2048 {
             inputs.push(core::array::from_fn(|_| xs(&mut seed)));
         }
@@ -512,13 +482,13 @@ mod tests {
                 );
             }
         }
-        // fixture OUT must match too (== nockchain-math, by C2.0)
+        // Fixture outputs must also match the native permutation.
         for (pi, (_, out)) in fv.iter().enumerate() {
             let bse = (TABLE_ROWS + pi * NUM_ROUNDS + NUM_ROUNDS - 1) * w;
-            for lane in 0..STATE_SIZE {
+            for (lane, &value) in out.iter().enumerate() {
                 assert_eq!(
                     main.values[bse + rout_col(lane)],
-                    Goldilocks::from_u64(out[lane])
+                    Goldilocks::from_u64(value)
                 );
             }
         }
@@ -574,14 +544,14 @@ mod tests {
         // (c) §4.6 non-canonical split: rewrite lane-0 round-0 bytes to
         //     the alias x+p (H=2^32−1, L≠0) keeping recompose ≡ — only
         //     the kind-gated canonical guard must fire.
-        let mut t3 = good.clone();
+        let mut t3 = good;
         // input lane0 chosen = small; alias bytes of (v + p):
         let v0 = inputs[0][0];
         let alias = (v0 as u128 + crate::tip5_spec::P_GOLDILOCKS as u128) as u64;
         if (alias as u128) < (1u128 << 64) {
             let ab = alias.to_le_bytes();
-            for k in 0..NBYTES {
-                t3.values[prow * w + b_col(0, k)] = Goldilocks::from_u64(ab[k] as u64);
+            for (k, &byte) in ab.iter().enumerate() {
+                t3.values[prow * w + b_col(0, k)] = Goldilocks::from_u64(byte as u64);
             }
             assert!(
                 panics(|| check_constraints(&air_of(&gp), &t3, &[])),

@@ -1369,11 +1369,10 @@ mod tests {
         assert_air_satisfies::<Val, EF, _>(&air, &matrix);
     }
 
-    /// Regression for the chain-head-seed soundness fix: a Horner chain's first step
-    /// reads its accumulator from the preceding separator row's `out`, which must be
-    /// pinned to 0. Forging that seed nonzero and re-deriving each step's `out` keeps
-    /// every HORNER_ACC transition satisfied, so *before* the fix the forged trace
-    /// verified (shifting the evaluated polynomial); the new constraint must reject it.
+    /// A Horner chain starts with a zero accumulator, read from the preceding
+    /// separator row's `out`. This negative test changes that initial seed and
+    /// checks rejection even when the subsequent accumulator transitions remain
+    /// internally consistent.
     /// Distinct `b` per step keeps every step a single (unpacked) row → one op per row.
     #[test]
     fn rejects_alu_horner_forged_chain_head_seed() {

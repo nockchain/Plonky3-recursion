@@ -1,6 +1,6 @@
 //! `Tip5Perm` — a `p3_symmetric` permutation adapter over the
 //! in-crate, KAT-anchored, bit-for-bit twin of
-//! `nockchain_math::tip5::permute_5round` (C2.3 / M-S4).
+//! `nockchain_math::tip5::permute_5round`.
 //!
 //! This is the *single in-workspace* native-reference Tip5
 //! permutation. The recursion workspace cannot depend on `ai-pow-zk`

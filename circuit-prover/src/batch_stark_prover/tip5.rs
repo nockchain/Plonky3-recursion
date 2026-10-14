@@ -1,4 +1,4 @@
-//! Tip5 circuit-prover table (C2.3 / M-S4).
+//! Tip5 circuit-prover table.
 //!
 //! Faithful mechanical mirror of `batch_stark_prover/poseidon1.rs`,
 //! reduced to the **single recursive Goldilocks D=1 width-16 rate-10
@@ -44,7 +44,8 @@ use p3_matrix::Matrix;
 use p3_tip5_circuit_air::{
     NUM_ROUNDS, TABLE_ROWS, TIP5_CIRCUIT_PREP_WIDTH, TIP5_CTL_PREP_COLS, TIP5_OUTPUT_CTL,
     TIP5_WIDTH, Tip5CircuitAir, Tip5CircuitRow, build_tip5_circuit_main_with_mmcs_bits,
-    build_tip5_circuit_preprocessed, generate_tip5_circuit_main, tip5_inputs_from_rows,
+    build_tip5_circuit_preprocessed, generate_lookup_preprocessed, generate_tip5_circuit_main,
+    tip5_inputs_from_rows,
 };
 use p3_uni_stark::{SymbolicExpression, SymbolicExpressionExt};
 use p3_util::log2_ceil_usize;
@@ -80,8 +81,8 @@ where
 /// D-padded tuple to match the recompose / witness-bus producers in
 /// that circuit. Poseidon1's table is BabyBear/KoalaBear-quintic
 /// shaped (`{1, 5}`, `2 => None`) — it never hosts a D=1 perm in a
-/// D=2 circuit, so it has no `2` arm; Tip5 does (this is exactly the
-/// C2.4 Layer-0 gap). Scale `1` (standalone base-field Tip5) and
+/// D=2 circuit, so it has no `2` arm; Tip5 supports that case. Scale `1`
+/// (standalone base-field Tip5) and
 /// scale `5` (kept for full mirror parity with poseidon1's quintic
 /// witness-bus) are preserved verbatim.
 #[inline]
@@ -208,25 +209,15 @@ impl Tip5Prover {
         let matrix = p3_matrix::dense::RowMajorMatrix::new(main_vals, width);
 
         // 2. Full preprocessed (L-table ++ per-row CTL) at the same
-        //    height. `idx_scale = witness_ctl_scale` (= circuit D), NOT
-        //    a fixed `1` (DT-2, 2026-05-19_C3_OUTER_CERT_DESIGN.md §8). The Tip5
-        //    *prover* path feeds `t.operations` whose
-        //    `input/output_indices` are the **UNSCALED** `wid.0`
-        //    (`circuit/src/ops/tip5_perm/executor.rs:272,283`), so this
-        //    `× D` is the *first* (and only) scaling — it places the
-        //    prover producer onto the single canonical D-scaled
-        //    `WitnessId::base_field_index = wid.0·D` namespace every
-        //    other table (poseidon1/2, recompose, the Tip5
-        //    verifier/committed prep) already uses. D=1 ⇒
-        //    `witness_ctl_scale == 1` ⇒ byte-identical to the prior
-        //    fixed `1` (why this stayed latent through C2.4-R-a's D=1
-        //    gate). This is NOT the line-495 *verifier* call: there the
-        //    `resolved` rows are *already* D-scaled, so it correctly
-        //    stays `1` (re-scaling there would double-scale — the C2.4
-        //    `idx_scale` note is correct *for line 495* and was
-        //    mis-applied to this prover call, whose rows are unscaled).
-        //    The AIR's `WITNESS_EXT_D` tuple D-padding (NOT the index
-        //    value) still carries the bus-dim, exactly as poseidon1.
+        //    height. Prover operations contain unscaled `wid.0` input
+        //    and output indices, so `idx_scale = witness_ctl_scale`
+        //    applies the circuit-D scaling exactly once. The resulting
+        //    indices use the canonical `WitnessId::base_field_index =
+        //    wid.0 * D` namespace shared by the other tables.
+        //    In contrast, verifier preprocessing consumes already-scaled
+        //    resolved rows and uses `idx_scale = 1`.
+        //    `WITNESS_EXT_D` pads the tuple's value coordinates to the
+        //    witness-bus dimension independently of index scaling.
         let prep = build_tip5_circuit_preprocessed::<Val<SC>>(
             &l_prep_g,
             &t.operations,
@@ -259,6 +250,20 @@ where
 {
     fn op_type(&self) -> NpoTypeId {
         self.tip5_op_type()
+    }
+
+    fn plan_table_entry(
+        &self,
+        logical_ops: usize,
+        _packing: &TablePacking,
+    ) -> Result<NonPrimitiveTableEntry<SC>, String> {
+        Ok(NonPrimitiveTableEntry {
+            op_type: self.tip5_op_type(),
+            rows: logical_ops,
+            lanes: 1,
+            public_values: Vec::new(),
+            air_variant: super::AirVariant::Baseline,
+        })
     }
 
     // Per-D dispatch — **faithful mirror** of poseidon1's explicit
@@ -347,8 +352,7 @@ where
         // independent EXCEPT for the `WitnessChecks` tuple D-padding,
         // which MUST match the circuit's extension degree (otherwise
         // the verifier reconstructs a different-arity bus tuple than
-        // the prover committed → orphaned net-multiplicity; this is
-        // exactly the C2.4 Layer-0 `["0","0"]` mismatch). Rebuild with
+        // the prover committed, leaving unmatched net multiplicity). Rebuild with
         // empty preprocessed and the circuit-D-matched `WITNESS_EXT_D`
         // — a faithful mirror of poseidon1's
         // `batch_air_from_table_entry` →
@@ -392,7 +396,7 @@ where
 pub struct Tip5Preprocessor;
 
 fn tip5_preprocess_for_prover<F, ExtF, const D: usize>(
-    preprocessed: &mut PreprocessedColumns<ExtF, D>,
+    preprocessed: &PreprocessedColumns<ExtF, D>,
 ) -> Result<NonPrimitivePreprocessedMap<F>, CircuitError>
 where
     F: StarkField + PrimeField64,
@@ -477,12 +481,8 @@ where
             })
             .collect();
 
-        // Build the L-table preprocessed (value-independent) via the
-        // validated generator with zero inputs of the right count, so
-        // heights line up.
-        let zero_inputs = alloc::vec![[0u64; TIP5_WIDTH]; num_ops];
-        let (main_g, l_prep_g) = generate_tip5_circuit_main(&zero_inputs);
-        let height = main_g.height();
+        // Fixed lookup rows and round selectors depend only on the operation count.
+        let (height, l_prep_g) = generate_lookup_preprocessed(num_ops);
 
         // `idx_scale = 1`, NOT `D`. The `input_indices` / `output_
         // indices` reconstructed just above are read from `resolved`
@@ -492,10 +492,8 @@ where
         // recovers the witness id, identical to the validated
         // `poseidon1_preprocess_for_prover` / `recompose` paths, which
         // likewise edit the already-scaled `prep_base` in place and
-        // never re-scale. Re-applying `D` here would *double-scale*
-        // every CTL index (a no-op at D=1 — why this stayed latent —
-        // but a `× D` corruption of the `WitnessChecks` bus at D≥2,
-        // surfacing as the C2.4 Layer-0 `["0","0"]` net-mult mismatch).
+        // never re-scale. Re-applying `D` here would double-scale
+        // every CTL index and mismatch the `WitnessChecks` bus at D≥2.
         let mut full = build_tip5_circuit_preprocessed::<F>(&l_prep_g, &rows, height, 1);
 
         // Overwrite the per-perm-row `out_ctl` columns with the
@@ -508,9 +506,7 @@ where
             let trace_row = TABLE_ROWS + row * NUM_ROUNDS + (NUM_ROUNDS - 1);
             let dst = trace_row * width + l_w + ctl_out_ctl;
             let src = op_row * TIP5_OP_CTL_WIDTH + out_ctl_off;
-            for j in 0..TIP5_OUTPUT_CTL {
-                full[dst + j] = resolved[src + j];
-            }
+            full[dst..dst + TIP5_OUTPUT_CTL].copy_from_slice(&resolved[src..src + TIP5_OUTPUT_CTL]);
         }
 
         out.insert(op_type.clone(), full);
@@ -528,11 +524,11 @@ where
         _circuit: &dyn core::any::Any,
         preprocessed: &mut dyn core::any::Any,
     ) -> Result<NonPrimitivePreprocessedMap<F>, CircuitError> {
-        if let Some(prep) = preprocessed.downcast_mut::<PreprocessedColumns<F, 1>>() {
+        if let Some(prep) = preprocessed.downcast_ref::<PreprocessedColumns<F, 1>>() {
             return tip5_preprocess_for_prover::<F, F, 1>(prep);
         }
         if let Some(prep) =
-            preprocessed.downcast_mut::<PreprocessedColumns<BinomialExtensionField<F, 2>, 2>>()
+            preprocessed.downcast_ref::<PreprocessedColumns<BinomialExtensionField<F, 2>, 2>>()
         {
             return tip5_preprocess_for_prover::<F, BinomialExtensionField<F, 2>, 2>(prep);
         }
@@ -607,18 +603,14 @@ where
     /// the AIR is built as `Tip5CircuitAir<_, WITNESS_EXT_D = 2>`, so
     /// each input-send / output-receive emits `[idx, value, ZERO]`
     /// (the perm is D=1, so one value coordinate + `WITNESS_EXT_D − 1`
-    /// zeros). This is the **C2.4 R-a fix** and the faithful mirror of
-    /// poseidon1's `poseidon_d1_witness_bus_dim`-selected
+    /// zeros). This mirrors poseidon1's `poseidon_d1_witness_bus_dim`-selected
     /// `Bus1`/`Bus5` AIR-type dispatch (a D=1 perm in a D≥2 circuit
     /// must D-pad its CTL tuple to match the recompose / witness-bus
     /// producers, which push `1 + D`-wide tuples — see
     /// `recompose_air.rs`'s coeff-lookup `[idx, value, ZERO×(D−1)]`).
-    /// The prior code pushed the un-padded 2-element `[idx, value]`
-    /// here, which orphaned the net-multiplicity at D=2 (the
-    /// `["0","0"]` Layer-0 mismatch). The `tip5_l` LogUp bus, the x⁷
-    /// algebraic constraints, the verifier-fixed 256-row L-table, and
-    /// the preprocessed `in_idx/in_ctl/out_idx/out_ctl` layout are
-    /// **unchanged** — only the CTL tuple arity is now circuit-D-aware,
+    /// The `tip5_l` LogUp bus, x⁷ algebraic constraints, verifier-fixed
+    /// 256-row L-table, and preprocessed `in_idx/in_ctl/out_idx/out_ctl`
+    /// layout are independent of this circuit-D-aware tuple padding,
     /// exactly as the validated poseidon1 D=1-in-D≥2 pattern.
     fn try_build(
         &self,

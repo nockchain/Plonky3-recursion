@@ -336,6 +336,13 @@ where
     /// Operation type for this prover.
     fn op_type(&self) -> NpoTypeId;
 
+    /// Plan the same logical metadata emitted by this plugin's real table instance.
+    fn plan_table_entry(
+        &self,
+        logical_ops: usize,
+        packing: &TablePacking,
+    ) -> Result<super::NonPrimitiveTableEntry<SC>, String>;
+
     /// Number of operations packed into a single AIR row.
     ///
     /// Defaults to 1. Override to pack multiple operations per row, reducing the trace

@@ -467,30 +467,40 @@ impl<F: Field, EF: ExtensionField<F>> Recursive<EF> for Witness<F> {
     }
 }
 
-/// `Recursive` version of a `MerkleTreeMmcs` where the leaf and digest elements are base field values.
-pub struct RecValMmcs<F: Field, const DIGEST_ELEMS: usize, H, C>
-where
+/// `Recursive` version of a base-field-valued `MerkleTreeMmcs`.
+///
+/// `P` is the native leaf/digest representation, which may be scalar or packed.
+/// It must match the PCS's concrete MMCS type, not merely its scalar value type.
+pub struct RecValMmcs<
+    F: Field,
+    const DIGEST_ELEMS: usize,
+    H,
+    C,
+    P: PackedValue<Value = F> = <F as Field>::Packing,
+> where
     H: CryptographicHasher<F, [F; DIGEST_ELEMS]>
         + CryptographicHasher<F::Packing, [F::Packing; DIGEST_ELEMS]>
         + Sync,
 {
     pub hash: H,
     pub compress: C,
-    _phantom: PhantomData<F>,
+    _phantom: PhantomData<(F, P)>,
 }
 
-impl<F: Field, EF: ExtensionField<F>, const DIGEST_ELEMS: usize, H, C> RecursiveMmcs<F, EF>
-    for RecValMmcs<F, DIGEST_ELEMS, H, C>
+impl<F: Field, EF: ExtensionField<F>, const DIGEST_ELEMS: usize, H, C, P: PackedValue<Value = F>>
+    RecursiveMmcs<F, EF> for RecValMmcs<F, DIGEST_ELEMS, H, C, P>
 where
     H: CryptographicHasher<F, [F; DIGEST_ELEMS]>
         + CryptographicHasher<F::Packing, [F::Packing; DIGEST_ELEMS]>
+        + CryptographicHasher<P, [P; DIGEST_ELEMS]>
         + Sync,
     C: PseudoCompressionFunction<[F; DIGEST_ELEMS], 2>
         + PseudoCompressionFunction<[F::Packing; DIGEST_ELEMS], 2>
+        + PseudoCompressionFunction<[P; DIGEST_ELEMS], 2>
         + Sync,
     [F; DIGEST_ELEMS]: Serialize + for<'a> Deserialize<'a>,
 {
-    type Input = MerkleTreeMmcs<F::Packing, F::Packing, H, C, 2, DIGEST_ELEMS>;
+    type Input = MerkleTreeMmcs<P, P, H, C, 2, DIGEST_ELEMS>;
 
     type Commitment = MerkleCapTargets<F, DIGEST_ELEMS>;
 
@@ -1403,5 +1413,260 @@ where
         >,
     ) -> &[Vec<Vec<Vec<Target>>>] {
         &proof.random_opened_values.rounds
+    }
+}
+
+use crate::shape::{RecursiveShape, StructuralRecursive};
+
+impl<F: Field, EF: ExtensionField<F>, const N: usize> StructuralRecursive<EF>
+    for MerkleCapTargets<F, N>
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::Cap(input.num_roots())
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        let RecursiveShape::Cap(roots) = shape else {
+            panic!("expected Merkle cap layout")
+        };
+        Self {
+            cap_targets: (0..*roots)
+                .map(|_| circuit.alloc_public_input_array("MMCS commitment cap entry"))
+                .collect(),
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<F: Field, EF: ExtensionField<F>, const N: usize> StructuralRecursive<EF>
+    for HashProofTargets<F, N>
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::HashPath(input.len())
+    }
+    fn allocate_from_shape(_circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        assert!(matches!(shape, RecursiveShape::HashPath(_)));
+        Self {
+            hash_proof_targets: vec![],
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<F: Field, EF: ExtensionField<F>> StructuralRecursive<EF> for Witness<F> {
+    fn shape(_input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::Witness
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        assert_eq!(*shape, RecursiveShape::Witness);
+        Self {
+            witness: circuit.alloc_public_input("FRI proof-of-work witness"),
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<F: Field, EF: ExtensionField<F>, Inner: RecursiveMmcs<F, EF>> StructuralRecursive<EF>
+    for BatchOpeningTargets<F, EF, Inner>
+where
+    Inner::Proof: StructuralRecursive<EF>,
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::BatchOpening {
+            widths: input.opened_values.iter().map(Vec::len).collect(),
+            path: alloc::boxed::Box::new(Inner::Proof::shape(&input.opening_proof)),
+        }
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        let RecursiveShape::BatchOpening { widths, path } = shape else {
+            panic!("expected batch opening layout")
+        };
+        let opened_values = widths
+            .iter()
+            .map(|&n| circuit.alloc_private_inputs(n, "batch opened values"))
+            .collect();
+        let opening_proof = Inner::Proof::allocate_from_shape(circuit, path);
+        Self {
+            opened_values,
+            opening_proof,
+        }
+    }
+}
+
+impl<F: Field, EF: ExtensionField<F>, Inner: RecursiveMmcs<F, EF>> StructuralRecursive<EF>
+    for InputProofTargets<F, EF, Inner>
+where
+    Inner::Proof: StructuralRecursive<EF>,
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::Sequence(
+            input
+                .iter()
+                .map(BatchOpeningTargets::<F, EF, Inner>::shape)
+                .collect(),
+        )
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        let RecursiveShape::Sequence(rounds) = shape else {
+            panic!("expected opening rounds layout")
+        };
+        rounds
+            .iter()
+            .map(|s| BatchOpeningTargets::<F, EF, Inner>::allocate_from_shape(circuit, s))
+            .collect()
+    }
+}
+
+impl<F: Field, EF: ExtensionField<F>, RecMmcs: RecursiveExtensionMmcs<F, EF>>
+    StructuralRecursive<EF> for CommitPhaseProofStepTargets<F, EF, RecMmcs>
+where
+    RecMmcs::Proof: StructuralRecursive<EF>,
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::Fold {
+            log_arity: input.log_arity as usize,
+            siblings: input.sibling_values.len(),
+            path: alloc::boxed::Box::new(RecMmcs::Proof::shape(&input.opening_proof)),
+        }
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        let RecursiveShape::Fold {
+            log_arity,
+            siblings,
+            path,
+        } = shape
+        else {
+            panic!("expected FRI fold layout")
+        };
+        let sibling_coefficients = circuit.alloc_private_inputs(
+            siblings
+                .checked_mul(EF::DIMENSION)
+                .expect("FRI sibling dimensions overflow"),
+            "FRI commit phase sibling coefficients",
+        );
+        let opening_proof = RecMmcs::Proof::allocate_from_shape(circuit, path);
+        Self {
+            log_arity: *log_arity,
+            sibling_coefficients,
+            opening_proof,
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<
+    F: Field,
+    EF: ExtensionField<F>,
+    InputProof: StructuralRecursive<EF>,
+    RecMmcs: RecursiveExtensionMmcs<F, EF>,
+> StructuralRecursive<EF> for QueryProofTargets<F, EF, InputProof, RecMmcs>
+where
+    RecMmcs::Proof: StructuralRecursive<EF>,
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::Query {
+            input: alloc::boxed::Box::new(InputProof::shape(&input.input_proof)),
+            folds: input
+                .commit_phase_openings
+                .iter()
+                .map(CommitPhaseProofStepTargets::<F, EF, RecMmcs>::shape)
+                .collect(),
+        }
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        let RecursiveShape::Query { input, folds } = shape else {
+            panic!("expected FRI query layout")
+        };
+        let input_proof = InputProof::allocate_from_shape(circuit, input);
+        let commit_phase_openings = folds
+            .iter()
+            .map(|s| CommitPhaseProofStepTargets::<F, EF, RecMmcs>::allocate_from_shape(circuit, s))
+            .collect();
+        Self {
+            input_proof,
+            commit_phase_openings,
+        }
+    }
+}
+
+impl<
+    F: Field,
+    EF: ExtensionField<F>,
+    RecMmcs: RecursiveExtensionMmcs<F, EF>,
+    InputProof: StructuralRecursive<EF>,
+    W: StructuralRecursive<EF>,
+> StructuralRecursive<EF> for FriProofTargets<F, EF, RecMmcs, InputProof, W>
+where
+    RecMmcs::Commitment: StructuralRecursive<EF>,
+    RecMmcs::Proof: StructuralRecursive<EF>,
+{
+    fn shape(input: &Self::Input) -> RecursiveShape {
+        RecursiveShape::Fri {
+            caps: input
+                .commit_phase_commits
+                .iter()
+                .map(RecMmcs::Commitment::shape)
+                .collect(),
+            commit_pow: input.commit_pow_witnesses.iter().map(W::shape).collect(),
+            queries: input
+                .query_proofs
+                .iter()
+                .map(QueryProofTargets::<F, EF, InputProof, RecMmcs>::shape)
+                .collect(),
+            final_poly: input.final_poly.len(),
+            query_pow: alloc::boxed::Box::new(W::shape(&input.query_pow_witness)),
+        }
+    }
+    fn allocate_from_shape(circuit: &mut CircuitBuilder<EF>, shape: &RecursiveShape) -> Self {
+        let RecursiveShape::Fri {
+            caps,
+            commit_pow,
+            queries,
+            final_poly,
+            query_pow,
+        } = shape
+        else {
+            panic!("expected FRI layout")
+        };
+        let commit_phase_commits = caps
+            .iter()
+            .map(|s| RecMmcs::Commitment::allocate_from_shape(circuit, s))
+            .collect();
+        let commit_pow_witnesses = commit_pow
+            .iter()
+            .map(|s| W::allocate_from_shape(circuit, s))
+            .collect();
+        let query_proofs = queries
+            .iter()
+            .map(|s| {
+                QueryProofTargets::<F, EF, InputProof, RecMmcs>::allocate_from_shape(circuit, s)
+            })
+            .collect();
+        let final_poly =
+            circuit.alloc_public_inputs(*final_poly, "FRI final polynomial coefficients");
+        let log_arities = queries
+            .first()
+            .map(|q| {
+                let RecursiveShape::Query { folds, .. } = q else {
+                    panic!("expected FRI query layout")
+                };
+                folds
+                    .iter()
+                    .map(|s| {
+                        let RecursiveShape::Fold { log_arity, .. } = s else {
+                            panic!("expected FRI fold layout")
+                        };
+                        *log_arity
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            commit_phase_commits,
+            commit_pow_witnesses,
+            query_proofs,
+            final_poly,
+            pow_witness: W::allocate_from_shape(circuit, query_pow),
+            log_arities,
+        }
     }
 }

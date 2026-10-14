@@ -69,7 +69,7 @@ impl TablePacking {
 
     /// Expose leading public-input lanes as STARK public values.
     #[must_use]
-    pub fn with_public_binding_lanes(mut self, lanes: usize) -> Self {
+    pub const fn with_public_binding_lanes(mut self, lanes: usize) -> Self {
         self.public_binding_lanes = lanes;
         self
     }

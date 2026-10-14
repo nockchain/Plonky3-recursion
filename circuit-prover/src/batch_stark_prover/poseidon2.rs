@@ -1463,6 +1463,22 @@ where
         self.poseidon2_op_type()
     }
 
+    fn plan_table_entry(
+        &self,
+        logical_ops: usize,
+        packing: &TablePacking,
+    ) -> Result<super::NonPrimitiveTableEntry<SC>, String> {
+        Ok(super::NonPrimitiveTableEntry {
+            op_type: self.poseidon2_op_type(),
+            rows: logical_ops
+                .next_power_of_two()
+                .max(packing.min_trace_height().next_power_of_two()),
+            lanes: 1,
+            public_values: Vec::new(),
+            air_variant: super::AirVariant::Baseline,
+        })
+    }
+
     fn batch_instance_d1(
         &self,
         config: &SC,
@@ -1579,6 +1595,22 @@ where
 {
     fn op_type(&self) -> NpoTypeId {
         self.0.poseidon2_op_type()
+    }
+
+    fn plan_table_entry(
+        &self,
+        logical_ops: usize,
+        packing: &TablePacking,
+    ) -> Result<super::NonPrimitiveTableEntry<SC>, String> {
+        Ok(super::NonPrimitiveTableEntry {
+            op_type: self.0.poseidon2_op_type(),
+            rows: logical_ops
+                .next_power_of_two()
+                .max(packing.min_trace_height().next_power_of_two()),
+            lanes: 1,
+            public_values: Vec::new(),
+            air_variant: super::AirVariant::Baseline,
+        })
     }
 
     fn batch_instance_d1(

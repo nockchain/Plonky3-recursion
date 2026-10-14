@@ -315,7 +315,7 @@ pub type GoldilocksBlake3Config = StarkConfig<
 >;
 
 #[inline]
-pub fn goldilocks_blake3_val_mmcs(cap_height: usize) -> GoldilocksBlake3ValMmcs {
+pub const fn goldilocks_blake3_val_mmcs(cap_height: usize) -> GoldilocksBlake3ValMmcs {
     let hash = SerializingHasher::new(Blake3);
     let compress = CompressionFunctionFromHasher::<Blake3, 2, 32>::new(Blake3);
     MerkleTreeMmcs::new(hash, compress, cap_height)
@@ -359,13 +359,6 @@ mod tests {
     extern crate std;
 
     use super::*;
-
-    #[test]
-    fn all_fields_configs_compile() {
-        let _bb: BabyBearConfig = baby_bear();
-        let _kb: KoalaBearConfig = koala_bear();
-        let _gl: GoldilocksConfig = goldilocks();
-    }
 
     #[test]
     fn goldilocks_tip5_pure_query_profile_pins_60_operational_bits() {

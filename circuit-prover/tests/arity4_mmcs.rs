@@ -10,10 +10,8 @@
 //! native commitment cap and the full proof is generated and verified through the
 //! W32 Poseidon2 STARK table.
 //!
-//! The positive test sweeps query indices whose level-0 `pos` covers all four
-//! quaternary positions `{0, 1, 2, 3}` plus deeper indices that exercise nonzero
-//! `pos` at higher levels — the regression for the index-0-only sibling placement
-//! bug, where only `pos = 0` was wired self-consistently.
+//! The positive test covers all four quaternary positions at level 0 and nonzero
+//! positions at higher levels.
 
 use p3_batch_stark::ProverData;
 use p3_circuit::CircuitBuilder;

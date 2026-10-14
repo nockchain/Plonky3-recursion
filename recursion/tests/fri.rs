@@ -981,9 +981,8 @@ fn test_fri_verifier_rejects_zero_query_proof() {
         0,
     );
 
-    // Construct the degenerate zero-query / zero-phase proof. Before the explicit
-    // `num_queries > 0` check this panicked on `index_bits_per_query[0]` during
-    // circuit construction; it must now return a typed `InvalidProofShape`.
+    // Construct a zero-query, zero-phase proof. Circuit construction must
+    // reject it with typed `InvalidProofShape` before indexing query data.
     result.fri_proof.query_proofs.clear();
     result.fri_proof.commit_phase_commits.clear();
     result.fri_proof.commit_pow_witnesses.clear();

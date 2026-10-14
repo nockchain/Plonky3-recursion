@@ -1,4 +1,4 @@
-//! The Tip5 permutation AIR (C2.1 soundness linchpin).
+//! The lookup-free Tip5 permutation AIR.
 //!
 //! **One row per permutation**: every row independently encodes a full
 //! 5-round Tip5 evaluation `OUT = permute(IN)` (padding rows hold the
@@ -11,7 +11,7 @@
 //!   decomposed into 8 little-endian bytes via boolean bit columns.
 //!   Per byte `b`: `c` (8-bit) and `q` (16-bit) bit-columns enforce
 //!   `(b+1)^3 − 1 = 257·q + c` ⇒ `c = ((b+1)^3−1) mod 257 =
-//!   LOOKUP_TABLE[b]` (the C2.0 machine-proved identity). The 8-byte
+//!   LOOKUP_TABLE[b]` (the byte lookup identity). The 8-byte
 //!   split is pinned to the unique **canonical** representative by the
 //!   paper §4.6 inverse-or-zero `< p` guard (`H = 2^32−1 ⇒ L = 0`).
 //! * **Power lanes (4..16):** `x^7 = x^3·x^3·x` via `x2,x3` registers.
@@ -152,7 +152,7 @@ impl<AB: AirBuilder> Air<AB> for Tip5PermAir {
             // `(x+1)^3−1 mod 257` (paper §2.2; the paper arithmetizes L
             // via a lookup argument §4.1/§4.7 — here it is the
             // soundness-equivalent lookup-free cube, anchored by the
-            // C2.0 identity `LOOKUP_TABLE[b]==((b+1)^3−1) mod 257 ∀b`),
+            // identity `LOOKUP_TABLE[b]==((b+1)^3−1) mod 257 ∀b`),
             // ρ recomposes the looked-up bytes.
             for t in 0..NS {
                 let mut recompose_b = AB::Expr::ZERO;
@@ -166,35 +166,35 @@ impl<AB: AirBuilder> Air<AB> for Tip5PermAir {
                     for i in 0..BBITS {
                         let bit = var(bbit(r, t, k, i));
                         builder.assert_zero(bit.clone() * (bit.clone() - AB::Expr::ONE));
-                        b_k = b_k + bit * fe(1u64 << i);
+                        b_k += bit * fe(1u64 << i);
                     }
                     // output byte c_k from CBITS boolean bits
                     let mut c_k = AB::Expr::ZERO;
                     for i in 0..CBITS {
                         let bit = var(cbit(r, t, k, i));
                         builder.assert_zero(bit.clone() * (bit.clone() - AB::Expr::ONE));
-                        c_k = c_k + bit * fe(1u64 << i);
+                        c_k += bit * fe(1u64 << i);
                     }
                     // quotient q_k from QBITS boolean bits
                     let mut q_k = AB::Expr::ZERO;
                     for i in 0..QBITS {
                         let bit = var(qbit(r, t, k, i));
                         builder.assert_zero(bit.clone() * (bit.clone() - AB::Expr::ONE));
-                        q_k = q_k + bit * fe(1u64 << i);
+                        q_k += bit * fe(1u64 << i);
                     }
 
                     // offset-Fermat-cube: (b+1)^3 − 1 = 257·q + c
-                    //   ⇒ c = ((b+1)^3 − 1) mod 257 = LOOKUP_TABLE[b]  (C2.0)
+                    //   ⇒ c = ((b+1)^3 − 1) mod 257 = LOOKUP_TABLE[b]
                     let u = b_k.clone() + AB::Expr::ONE;
                     let cube = u.clone() * u.clone() * u;
                     builder.assert_zero(cube - AB::Expr::ONE - fe(257) * q_k - c_k.clone());
 
-                    recompose_b = recompose_b + b_k.clone() * pow8(k);
-                    recompose_c = recompose_c + c_k * pow8(k);
+                    recompose_b += b_k.clone() * pow8(k);
+                    recompose_c += c_k * pow8(k);
                     if k < 4 {
-                        low = low + b_k * pow8(k);
+                        low += b_k * pow8(k);
                     } else {
-                        high = high + b_k * pow8(k - 4);
+                        high += b_k * pow8(k - 4);
                     }
                 }
 
@@ -231,10 +231,10 @@ impl<AB: AirBuilder> Air<AB> for Tip5PermAir {
             // MDS (paper §2.3); RC[r] are the per-round constants
             // (paper §2.4), embedded as `(RC·2^64) mod p` exactly as
             // `nockchain_math::tip5::permute_5round` computes `r_cons`.
-            for i in 0..STATE_SIZE {
+            for (i, mds_row) in mds.iter().enumerate() {
                 let mut acc = AB::Expr::ZERO;
-                for j in 0..STATE_SIZE {
-                    acc = acc + fe(mds[i][j]) * var(a_col(r, j));
+                for (j, &coefficient) in mds_row.iter().enumerate() {
+                    acc += fe(coefficient) * var(a_col(r, j));
                 }
                 let rc = fe(rc_precomp(ROUND_CONSTANTS[r * STATE_SIZE + i]));
                 builder.assert_zero(var(rout_col(r, i)) - acc - rc);
@@ -250,7 +250,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::{fs, vec};
+    use std::vec;
 
     use p3_air::check_constraints;
     use p3_field::PrimeCharacteristicRing;
@@ -266,12 +266,6 @@ mod tests {
     use crate::generation::{generate_trace_rows, generate_trace_rows_with_lane0_override};
     use crate::tip5_spec::{LOOKUP_TABLE, MDS_FIRST_ROW, P_GOLDILOCKS, permute};
 
-    const FIXTURE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        // 5-round ai-pow-zk fixture (NOT the 7-round canonical Nockchain one).
-        "/../../ai-pow-zk/tests/fixtures/tip5_5round_golden_kat.txt"
-    );
-
     struct Kat {
         lookup: Vec<u64>,
         round_constants: Vec<u64>,
@@ -281,10 +275,7 @@ mod tests {
     }
 
     fn parse_fixture() -> Kat {
-        let text = fs::read_to_string(FIXTURE).expect(
-            "C2.0 golden KAT fixture missing — run \
-             `cargo test -p nockchain-math --lib c2_kat` first",
-        );
+        let text = crate::TIP5_GOLDEN_KAT;
         let nums = |line: &str| -> Vec<u64> {
             line.split_whitespace()
                 .skip(1)
@@ -348,8 +339,8 @@ mod tests {
     fn embedded_constants_match_fixture() {
         let k = parse_fixture();
         assert_eq!(k.lookup.len(), 256);
-        for b in 0..256 {
-            assert_eq!(LOOKUP_TABLE[b] as u64, k.lookup[b], "LOOKUP[{b}]");
+        for (b, &entry) in LOOKUP_TABLE.iter().enumerate() {
+            assert_eq!(entry as u64, k.lookup[b], "LOOKUP[{b}]");
         }
         assert_eq!(
             ROUND_CONSTANTS.to_vec(),
@@ -375,7 +366,7 @@ mod tests {
         }
     }
 
-    /// **The C2.1 soundness linchpin**: the AIR trace is bit-for-bit
+    /// The AIR trace is bit-for-bit
     /// `nockchain_math::tip5::permute_5round` at the observable boundary, the
     /// constraints are consistent with that faithful witness, and a
     /// real STARK proof verifies.
@@ -455,11 +446,10 @@ mod tests {
         let _ = width;
     }
 
-    /// Adversarial (the precise §4.6 forgery vector): a *non-canonical*
-    /// 8-byte split (value `≥ p`, here `x + p`) that is otherwise fully
-    /// consistent must be rejected **solely** by the canonical guard.
+    /// A noncanonical byte split congruent modulo p is rejected by the canonical
+    /// guard even when the downstream witness is consistent.
     #[test]
-    fn adversarial_noncanonical_split_rejected() {
+    fn noncanonical_split_rejected() {
         // lane0 input = 1; canonical LE bytes = [1,0,0,0,0,0,0,0].
         let inputs = [core::array::from_fn::<u64, STATE_SIZE, _>(|i| {
             if i == 0 { 1 } else { i as u64 + 2 }
@@ -471,17 +461,17 @@ mod tests {
             generate_trace_rows_with_lane0_override(&inputs, Some([1, 0, 0, 0, 0, 0, 0, 0]));
         check_constraints(&air, &canon, &[]);
 
-        // attack: 1 + p = 0xffff_ffff_0000_0002 ≡ 1 (mod p), a
-        // non-canonical alias. LE bytes: [02,00,00,00,ff,ff,ff,ff].
-        // Everything (cube/recompose/A/downstream) recomputed faithfully
-        // ⇒ only the §4.6 guard (H = 2^32−1 ⇒ L = 0) is violated.
+        // Noncanonical alias: 1 + p = 0xffff_ffff_0000_0002 ≡ 1 (mod p).
+        // LE bytes: [02,00,00,00,ff,ff,ff,ff].
+        // Cube, recomposition, A, and downstream values are recomputed faithfully;
+        // only the canonical guard (H = 2^32−1 ⇒ L = 0) is violated.
         let evil = generate_trace_rows_with_lane0_override(
             &inputs,
             Some([0x02, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]),
         );
         assert!(
             panics(|| check_constraints(&air, &evil, &[])),
-            "non-canonical (≥ p) byte split accepted — §4.6 forgery vector OPEN"
+            "noncanonical byte split must be rejected"
         );
     }
 
@@ -495,7 +485,7 @@ mod tests {
     /// `tip5_spec::permute` == the committed golden fixture ==
     /// `nockchain_math::tip5::permute_5round` (`tip5_spec_matches_fixture_
     /// permute` + `embedded_constants_match_fixture` over all 315
-    /// fixture vectors; `nockchain-math`'s own `c2_kat` re-verifies
+    /// fixture vectors; nockchain-math's `tip5_5round_matches_ai_pow_zk_golden_fixture` re-verifies
     /// that fixture against its *live* `permute_5round`). Hence the AIR is
     /// exhaustively validated against the nockchain-math 5-round Tip5
     /// implementation. Constraints follow the Tip5 paper (IACR ePrint
@@ -528,10 +518,10 @@ mod tests {
         for (row, inp) in inputs.iter().enumerate() {
             let mut expected = *inp;
             permute(&mut expected);
-            for lane in 0..STATE_SIZE {
+            for (lane, &value) in expected.iter().enumerate() {
                 assert_eq!(
                     trace.values[row * width + rout_col(NUM_ROUNDS - 1, lane)],
-                    Goldilocks::from_u64(expected[lane]),
+                    Goldilocks::from_u64(value),
                     "AIR != nockchain-math 5-round Tip5 at random row {row} lane {lane}"
                 );
             }

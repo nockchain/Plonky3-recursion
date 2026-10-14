@@ -71,72 +71,55 @@ Covered boundaries:
 
 ### AI-PoW acceptance boundary
 
-AI-PoW compact recursion rejects statement-public-input drift and preserves the fixed recursive-verifier stack through Nockchain package tests with the local Plonky3 patch configuration.
+AI-PoW compact recursion rejects statement-public-input drift and preserves the fixed recursive-verifier stack through Nockchain package tests against its exact-commit-pinned fork dependency. No local Cargo patch configuration is required.
 
 Covered boundaries:
 
-- `../nockchain/crates/ai-pow-zk`
-- `../nockchain/crates/ai-pow`
-- `../nockchain/crates/ai-pow-jets`
-- `../nockchain/crates/ai-pow-miner`
+- `ai-pow-zk`
+- `ai-pow`
+- `ai-pow-jets`
+- `ai-pow-miner`
 
-## Validation executed
+### Shape-only verifier setup
 
-### Plonky3 focused gates
+Structural proof descriptors preserve genuine target-allocation order and the native scalar or packed MMCS representation. Circuit metadata planning uses each registered table plugin's logical row accounting and the same optimized ALU layout as ordinary proving. The shape and genuine-proof entry points share recursive metadata verification and real preprocessing commitments.
 
-```text
-cargo +nightly-2026-04-03 test -p p3-circuit-prover batch_stark_prover::tests::const_values_are_verifier_bound -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-circuit-prover batch_stark_prover::tests::recompose_reads_existing_coefficients -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-recursion --test challenger_transcript goldilocks_d2::circuit_challenger_sample_ext_is_bound_to_base_samples -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-recursion binary_mmcs_rejects_malformed_caps_without_panicking -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-recursion arity4_mmcs_rejects_malformed_caps_without_panicking -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-circuit-prover validate_rejects_invalid_serialized_table_packing -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-tip5-circuit-air fixture -- --nocapture
-cargo +nightly-2026-04-03 test -p p3-recursion --test tip5_mmcs -- --nocapture
-cargo +nightly-2026-04-03 test -p p3-circuit-prover config::tests::goldilocks_tip5_pure_query -- --nocapture
-cargo +nightly-2026-04-03 test -p p3-recursion --test fibonacci_batch_stark_prover_quintic test_fibonacci_batch_verifier_quintic_koala -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p p3-recursion lookup_terminal -- --nocapture
-cargo +nightly-2026-04-03 test -p p3-circuit-prover goldilocks_tip5_pure_query_profile -- --nocapture
-```
+Verifier-only projection preserves common bindings and lookup descriptors without copying witness columns or PCS prover trees. Canonical verifier setup does not execute a main witness, grind a mining ticket, or manufacture a dummy proof.
 
-### Plonky3 package suite
+## Validation
 
-The `p3-tip5-circuit-air` KATs read the 5-round golden fixture at
-`$CARGO_MANIFEST_DIR/../../ai-pow-zk/tests/fixtures/tip5_5round_golden_kat.txt`,
-i.e. they require an `ai-pow-zk` directory as a SIBLING of this checkout. In a
-layout where Nockchain is cloned whole (fixture at
-`nockchain/crates/ai-pow-zk/tests/fixtures/`), five Tip5 tests abort on a
-missing-file panic until that path resolves.
+### Current focused gates
+
+The Tip5 package ships its five-round golden vectors at `tip5-circuit-air/tests/fixtures/tip5_5round_golden_kat.txt`; tests do not require a sibling Nockchain checkout. Run the fork gates from this workspace:
 
 ```text
-cargo +nightly-2026-04-03 test -p p3-circuit-prover -p p3-recursion -p p3-tip5-circuit-air --all-targets
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-recursion --test tip5_mmcs -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-recursion --test fri test_fri_verifier_rejects_ -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-recursion --test preprocessing test_batch_verifier_rejects_ -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-circuit-prover --lib validate_rejects_ -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-circuit-prover --lib verify_all_tables_rejects_ -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-circuit-prover --test manifest -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p p3-tip5-circuit-air --lib -- --test-threads=1
 ```
 
-Result: `300 passed (30 suites)` at `74dd341` — the three added over `4408be2`'s
-`297` are the lookup-terminal shape tests.
-
-### Nockchain focused AI-PoW gates
-
-Run with `/tmp/nockchain-p3-recursion-patch.toml` pointing Nockchain's pinned Plonky3 recursion dependencies at this checkout.
+Run the Nockchain compatibility gates from its workspace, using the committed dependency revision without a local override:
 
 ```text
-cargo +nightly-2026-04-03 test --config /tmp/nockchain-p3-recursion-patch.toml -p ai-pow-zk --features recursion,test-support,dev-unsafe recursion::tests::compact_batch_l1_statement_digest_binds_10_program_commitment -- --exact --nocapture
-cargo +nightly-2026-04-03 test --config /tmp/nockchain-p3-recursion-patch.toml -p ai-pow-zk --features recursion,test-support,dev-unsafe recursion::tests::recursive_certificate_rejects_wrong_statement_public_inputs -- --exact --nocapture
-cargo +nightly-2026-04-03 test --config /tmp/nockchain-p3-recursion-patch.toml -p ai-pow --features zk --test adversarial -- --nocapture
-cargo +nightly-2026-04-03 test -p ai-pow-jets target_atom_to_32_saturates_only_oversized_targets -- --exact --nocapture
-cargo +nightly-2026-04-03 test -p ai-pow-miner --features node --lib pearl_merge_ticket_artifact_builder_rejects_statement_drift -- --exact --nocapture
+cargo +nightly-2026-04-03 test --release -j 1 -p ai-pow-jets --test historical_compatibility -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p ai-pow-miner --features node --lib dense_partial_chunk_proofs_follow_cutover_and_rebuild_cross_version_cache -- --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p ai-pow-zk --features recursion --lib compact_batch_recursive_certificate_round_trip_for_test_pearl -- --ignored --test-threads=1
+cargo +nightly-2026-04-03 test --release -j 1 -p ai-pow-zk --features recursion --lib recursive_certificate_rejects_outer_ -- --test-threads=1
 ```
 
-### Nockchain package suites
+The genuine proof checks complement shape and serialized-context comparisons: serialization alone does not capture every in-memory lookup constraint. They do not qualify production-difficulty mining, all production geometries, or a deployed network.
 
-```text
-cargo +nightly-2026-04-03 test --config /tmp/nockchain-p3-recursion-patch.toml -p ai-pow-zk --features recursion,test-support,dev-unsafe
-cargo +nightly-2026-04-03 test --config /tmp/nockchain-p3-recursion-patch.toml -p ai-pow --features zk
-cargo +nightly-2026-04-03 test -p ai-pow-jets
-cargo +nightly-2026-04-03 test -p ai-pow-miner --features node --lib
-```
+### Historical suite results
 
-Results:
+These receipts retain their original source scope; they are not results for later fork revisions.
+
+The three-package Plonky3 suite at `74dd341` recorded `300 passed (30 suites)`, including three lookup-terminal shape cases beyond the `297` recorded at `4408be2`.
+
+Previously recorded Nockchain package runs:
 
 - `ai-pow-zk`: `467 passed (4 suites, 7 ignored)`
 - `ai-pow`: `361 passed (18 suites, 12 ignored)`

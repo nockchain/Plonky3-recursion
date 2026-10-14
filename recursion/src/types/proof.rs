@@ -350,87 +350,24 @@ impl<
 
     /// Allocates the necessary circuit targets for storing the proof's public data.
     fn new(circuit: &mut CircuitBuilder<SC::Challenge>, input: &Self::Input) -> Self {
-        // Flattened opened values are ordered as:
-        // 1. All `trace_local` rows per instance (instance 0 .. N)
-        // 2. All `trace_next` rows per instance (instance 0 .. N)
-        // 3. Quotient chunks for each instance in commit order
-        let num_instances = input.opened_values.instances.len();
-        let mut aggregated_trace_local = Vec::with_capacity(num_instances);
-        let mut aggregated_trace_next = Vec::with_capacity(num_instances);
-        let mut aggregated_permutation_local = Vec::with_capacity(num_instances);
-        let mut aggregated_permutation_next = Vec::with_capacity(num_instances);
-        let mut aggregated_preprocessed_local = Vec::with_capacity(num_instances);
-        let mut aggregated_preprocessed_next = Vec::with_capacity(num_instances);
-        let mut aggregated_quotient_chunks = Vec::with_capacity(num_instances);
-        let mut aggregated_random = Vec::with_capacity(num_instances);
-
-        let commitments_targets = CommitmentTargets::new(circuit, &input.commitments);
-        let opened_values_targets = BatchOpenedValuesTargets::new(circuit, &input.opened_values);
-        let opening_proof = OpeningProof::new(circuit, &input.opening_proof);
-        let lookup_terminals = input
+        let commitments = CommitmentTargets::new(circuit, &input.commitments);
+        let opened = BatchOpenedValuesTargets::new(circuit, &input.opened_values);
+        let opening = OpeningProof::new(circuit, &input.opening_proof);
+        let terminals = input
             .lookup_terminals
             .iter()
-            .map(|terminal| {
-                terminal
-                    .as_ref()
+            .map(|t| {
+                t.as_ref()
                     .map(|_| circuit.alloc_public_input("lookup terminal"))
             })
-            .collect::<Vec<_>>();
-
-        for instance in &opened_values_targets.instances {
-            aggregated_trace_local.extend(&instance.opened_values_no_lookups.trace_local_targets);
-            aggregated_trace_next.extend(&instance.opened_values_no_lookups.trace_next_targets);
-            if let Some(prep_local) = &instance.opened_values_no_lookups.preprocessed_local_targets
-            {
-                aggregated_preprocessed_local.extend(prep_local);
-            }
-            if let Some(prep_next) = &instance.opened_values_no_lookups.preprocessed_next_targets {
-                aggregated_preprocessed_next.extend(prep_next);
-            }
-            aggregated_permutation_local.extend(&instance.permutation_local_targets);
-            aggregated_permutation_next.extend(&instance.permutation_next_targets);
-            for chunk in &instance.opened_values_no_lookups.quotient_chunks_targets {
-                aggregated_quotient_chunks.push(chunk.clone());
-            }
-            if let Some(random) = &instance.opened_values_no_lookups.random_targets {
-                aggregated_random.extend(random);
-            }
-        }
-
-        let flattened_opened_values_targets = OpenedValuesTargetsWithLookups {
-            opened_values_no_lookups: OpenedValuesTargets {
-                trace_local_targets: aggregated_trace_local,
-                trace_next_targets: aggregated_trace_next,
-                preprocessed_local_targets: if aggregated_preprocessed_local.is_empty() {
-                    None
-                } else {
-                    Some(aggregated_preprocessed_local)
-                },
-                preprocessed_next_targets: if aggregated_preprocessed_next.is_empty() {
-                    None
-                } else {
-                    Some(aggregated_preprocessed_next)
-                },
-                quotient_chunks_targets: aggregated_quotient_chunks,
-                random_targets: if aggregated_random.is_empty() {
-                    None
-                } else {
-                    Some(aggregated_random)
-                },
-                _phantom: PhantomData,
-            },
-            permutation_local_targets: aggregated_permutation_local,
-            permutation_next_targets: aggregated_permutation_next,
-        };
-
-        Self {
-            commitments_targets,
-            opened_values_targets,
-            flattened_opened_values_targets,
-            opening_proof,
-            lookup_terminals,
-            degree_bits: input.degree_bits.clone(),
-        }
+            .collect();
+        Self::assemble(
+            commitments,
+            opened,
+            opening,
+            terminals,
+            input.degree_bits.clone(),
+        )
     }
 
     fn get_values(input: &Self::Input) -> Vec<SC::Challenge> {
@@ -657,5 +594,188 @@ impl<SC: StarkGenericConfig> Recursive<SC::Challenge> for BatchOpenedValuesTarge
             ));
         }
         values
+    }
+}
+
+impl<SC: StarkGenericConfig, Comm: Recursive<SC::Challenge>, OpeningProof: Recursive<SC::Challenge>>
+    BatchProofTargets<SC, Comm, OpeningProof>
+{
+    fn assemble(
+        commitments_targets: CommitmentTargets<SC::Challenge, Comm>,
+        opened_values_targets: BatchOpenedValuesTargets<SC>,
+        opening_proof: OpeningProof,
+        lookup_terminals: Vec<Option<Target>>,
+        degree_bits: Vec<usize>,
+    ) -> Self {
+        let mut flattened = OpenedValuesTargetsWithLookups {
+            opened_values_no_lookups: OpenedValuesTargets {
+                trace_local_targets: Vec::new(),
+                trace_next_targets: Vec::new(),
+                preprocessed_local_targets: None,
+                preprocessed_next_targets: None,
+                quotient_chunks_targets: Vec::new(),
+                random_targets: None,
+                _phantom: PhantomData,
+            },
+            permutation_local_targets: Vec::new(),
+            permutation_next_targets: Vec::new(),
+        };
+        for instance in &opened_values_targets.instances {
+            let base = &instance.opened_values_no_lookups;
+            let out = &mut flattened.opened_values_no_lookups;
+            out.trace_local_targets.extend(&base.trace_local_targets);
+            out.trace_next_targets.extend(&base.trace_next_targets);
+            if let Some(v) = &base.preprocessed_local_targets
+                && !v.is_empty()
+            {
+                out.preprocessed_local_targets
+                    .get_or_insert_with(Vec::new)
+                    .extend(v);
+            }
+            if let Some(v) = &base.preprocessed_next_targets
+                && !v.is_empty()
+            {
+                out.preprocessed_next_targets
+                    .get_or_insert_with(Vec::new)
+                    .extend(v);
+            }
+            out.quotient_chunks_targets
+                .extend(base.quotient_chunks_targets.iter().cloned());
+            if let Some(v) = &base.random_targets
+                && !v.is_empty()
+            {
+                out.random_targets.get_or_insert_with(Vec::new).extend(v);
+            }
+            flattened
+                .permutation_local_targets
+                .extend(&instance.permutation_local_targets);
+            flattened
+                .permutation_next_targets
+                .extend(&instance.permutation_next_targets);
+        }
+        Self {
+            commitments_targets,
+            opened_values_targets,
+            flattened_opened_values_targets: flattened,
+            opening_proof,
+            lookup_terminals,
+            degree_bits,
+        }
+    }
+}
+
+impl<SC, Comm, OpeningProof> BatchProofTargets<SC, Comm, OpeningProof>
+where
+    SC: StarkGenericConfig,
+    Comm: crate::shape::StructuralRecursive<
+            SC::Challenge,
+            Input = <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Commitment,
+        >,
+    OpeningProof: crate::shape::StructuralRecursive<
+            SC::Challenge,
+            Input = <SC::Pcs as Pcs<SC::Challenge, SC::Challenger>>::Proof,
+        >,
+{
+    /// Extract only dimensions and optional-component tags from a genuine proof.
+    pub fn shape(input: &BatchProof<SC>) -> crate::shape::BatchProofShape {
+        use crate::shape::{BatchProofShape, OpenedValuesShape};
+        BatchProofShape {
+            main: Comm::shape(&input.commitments.main),
+            permutation: input.commitments.permutation.as_ref().map(Comm::shape),
+            quotient: Comm::shape(&input.commitments.quotient_chunks),
+            random: input.commitments.random.as_ref().map(Comm::shape),
+            instances: input
+                .opened_values
+                .instances
+                .iter()
+                .map(|instance| {
+                    let b = &instance.base_opened_values;
+                    OpenedValuesShape {
+                        trace_local: b.trace_local.len(),
+                        trace_next: b.trace_next.as_ref().map(Vec::len),
+                        preprocessed_local: b.preprocessed_local.as_ref().map(Vec::len),
+                        preprocessed_next: b.preprocessed_next.as_ref().map(Vec::len),
+                        quotient_chunks: b.quotient_chunks.iter().map(Vec::len).collect(),
+                        random: b.random.as_ref().map(Vec::len),
+                        permutation_local: instance.permutation_local.len(),
+                        permutation_next: instance.permutation_next.len(),
+                    }
+                })
+                .collect(),
+            opening_proof: OpeningProof::shape(&input.opening_proof),
+            lookup_terminals: input.lookup_terminals.iter().map(Option::is_some).collect(),
+            degree_bits: input.degree_bits.clone(),
+        }
+    }
+
+    /// Allocate in precisely the honest proof-consuming allocator's order.
+    pub fn allocate_from_shape(
+        circuit: &mut CircuitBuilder<SC::Challenge>,
+        shape: &crate::shape::BatchProofShape,
+    ) -> Self {
+        assert_eq!(shape.instances.len(), shape.degree_bits.len());
+        assert_eq!(shape.instances.len(), shape.lookup_terminals.len());
+        let commitments = CommitmentTargets {
+            trace_targets: Comm::allocate_from_shape(circuit, &shape.main),
+            permutation_targets: shape
+                .permutation
+                .as_ref()
+                .map(|s| Comm::allocate_from_shape(circuit, s)),
+            quotient_chunks_targets: Comm::allocate_from_shape(circuit, &shape.quotient),
+            random_commit: shape
+                .random
+                .as_ref()
+                .map(|s| Comm::allocate_from_shape(circuit, s)),
+            _phantom: PhantomData,
+        };
+        let instances = shape
+            .instances
+            .iter()
+            .map(|s| {
+                let b = OpenedValuesTargets {
+                    trace_local_targets: circuit
+                        .alloc_private_inputs(s.trace_local, "trace local values"),
+                    trace_next_targets: circuit
+                        .alloc_private_inputs(s.trace_next.unwrap_or(0), "trace next values"),
+                    preprocessed_local_targets: s
+                        .preprocessed_local
+                        .map(|n| circuit.alloc_private_inputs(n, "local preprocessed values")),
+                    preprocessed_next_targets: s
+                        .preprocessed_next
+                        .map(|n| circuit.alloc_private_inputs(n, "local preprocessed values")),
+                    quotient_chunks_targets: s
+                        .quotient_chunks
+                        .iter()
+                        .map(|&n| circuit.alloc_private_inputs(n, "quotient chunk columns"))
+                        .collect(),
+                    random_targets: s
+                        .random
+                        .map(|n| circuit.alloc_private_inputs(n, "random values (ZK mode)")),
+                    _phantom: PhantomData,
+                };
+                OpenedValuesTargetsWithLookups {
+                    opened_values_no_lookups: b,
+                    permutation_local_targets: circuit.alloc_private_inputs(
+                        s.permutation_local,
+                        "permutation local opened values",
+                    ),
+                    permutation_next_targets: circuit
+                        .alloc_private_inputs(s.permutation_next, "permutation next opened values"),
+                }
+            })
+            .collect();
+        let opening = OpeningProof::allocate_from_shape(circuit, &shape.opening_proof);
+        let terminals = shape
+            .lookup_terminals
+            .iter()
+            .map(|&present| present.then(|| circuit.alloc_public_input("lookup terminal")))
+            .collect();
+        Self::assemble(
+            commitments,
+            BatchOpenedValuesTargets { instances },
+            opening,
+            terminals,
+            shape.degree_bits.clone(),
+        )
     }
 }

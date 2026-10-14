@@ -1,6 +1,5 @@
 //! In-crate, native-faithful **5-round Tip5** reference for the
-//! ai-pow-zk recursive proving construction (per maintainer
-//! 2026-05-20).
+//! ai-pow-zk recursive proving construction.
 //!
 //! This is the bit-for-bit twin of `nockchain_math::tip5::permute_5round`
 //! (the two cannot share code — they live in separate, excluded Cargo
@@ -19,14 +18,13 @@
 //! in-circuit Tip5 AIR (~−25-30% AIR width). The cryptanalysis
 //! (IACR ePrint 2024/1900 "Opening the Blackbox": practical
 //! 3-round attacks) supports 5 rounds as paper-spec-secure with
-//! no extra margin. Maintainer-approved divergence per goal
-//! 2026-05-20.
+//! no extra round margin.
 //!
 //! All arithmetic is plain canonical-domain Goldilocks (`mod p`),
 //! exactly as `belt::{bmul,badd,bpow}` (which use `reduce`/`reduce_159`,
 //! *not* Montgomery) and `permute`'s `r_cons = (RC·2^64) mod p`.
 //!
-//! **MDS optimisation (2026-05-21).** The linear layer is a circulant
+//! **MDS computation.** The linear layer is a circulant
 //! 16×16 matrix-vector product. We compute it as a **cyclic convolution
 //! of `MDS_FIRST_COLUMN_I64` with the state vector** via Karatsuba
 //! polynomial multiplication in `Z[x]/(x^16-1)`, decomposed by CRT:
@@ -64,7 +62,7 @@ const P: u128 = P_GOLDILOCKS as u128;
 const R: u128 = 1u128 << 64;
 
 /// The split-and-lookup table `L` (`nockchain_math::tip5::LOOKUP_TABLE`).
-/// C2.0 proves `LOOKUP_TABLE[b] == ((b+1)^3 − 1) mod 257 ∀ b`.
+/// `LOOKUP_TABLE[b] == ((b+1)^3 − 1) mod 257` for every byte `b`.
 pub const LOOKUP_TABLE: [u8; 256] = [
     0, 7, 26, 63, 124, 215, 85, 254, 214, 228, 45, 185, 140, 173, 33, 240, 29, 177, 176, 32, 8,
     110, 87, 202, 204, 99, 150, 106, 230, 14, 235, 128, 213, 239, 212, 138, 23, 130, 208, 6, 44,
@@ -207,17 +205,17 @@ pub const fn rc_precomp(rc_raw: u64) -> u64 {
 }
 
 #[inline]
-fn badd(a: u64, b: u64) -> u64 {
+const fn badd(a: u64, b: u64) -> u64 {
     (((a as u128) + (b as u128)) % P) as u64
 }
 
 #[inline]
-fn bmul(a: u64, b: u64) -> u64 {
+const fn bmul(a: u64, b: u64) -> u64 {
     (((a as u128) * (b as u128)) % P) as u64
 }
 
 #[inline]
-fn bpow7(a: u64) -> u64 {
+const fn bpow7(a: u64) -> u64 {
     let a2 = bmul(a, a);
     let a3 = bmul(a2, a);
     bmul(bmul(a3, a3), a) // a^7 = a^3 · a^3 · a
@@ -285,17 +283,17 @@ fn linear_layer_naive(state: &[u64; STATE_SIZE]) -> [u64; STATE_SIZE] {
 struct Complex([i64; 2]);
 
 #[inline(always)]
-fn cadd(a: Complex, b: Complex) -> Complex {
+const fn cadd(a: Complex, b: Complex) -> Complex {
     Complex([a.0[0] + b.0[0], a.0[1] + b.0[1]])
 }
 
 #[inline(always)]
-fn csub3(a: Complex, b: Complex, c: Complex) -> Complex {
+const fn csub3(a: Complex, b: Complex, c: Complex) -> Complex {
     Complex([a.0[0] - b.0[0] - c.0[0], a.0[1] - b.0[1] - c.0[1]])
 }
 
 #[inline(always)]
-fn cmul(f: Complex, g: Complex) -> Complex {
+const fn cmul(f: Complex, g: Complex) -> Complex {
     // Karatsuba: (f0+if1)(g0+ig1) = (f0g0 − f1g1) + i(f0g1 + f1g0).
     // a=f0g0, b=f1g1, c=(f0+f1)(g0+g1)−a−b ⇒ fg = (a−b) + i(c).
     let a = f.0[0] * g.0[0];
@@ -354,7 +352,7 @@ fn zpoly_sub3<const N: usize>(f: &[i64; N], g: &[i64; N], h: &[i64; N]) -> [i64;
 }
 
 #[inline(always)]
-fn integer_karatsuba_1(f: &[i64; 2], g: &[i64; 2]) -> [i64; 3] {
+const fn integer_karatsuba_1(f: &[i64; 2], g: &[i64; 2]) -> [i64; 3] {
     let a = f[0] * g[0];
     let c = f[1] * g[1];
     let b = ((f[0] + f[1]) * (g[0] + g[1])) - a - c;
@@ -389,7 +387,7 @@ fn integer_karatsuba_3(f: &[i64; 4], g: &[i64; 4]) -> [i64; 7] {
 }
 
 #[inline(always)]
-fn complex_karatsuba_1(f: &[Complex; 2], g: &[Complex; 2]) -> [Complex; 3] {
+const fn complex_karatsuba_1(f: &[Complex; 2], g: &[Complex; 2]) -> [Complex; 3] {
     let a = cmul(f[0], g[0]);
     let c = cmul(f[1], g[1]);
     let b = csub3(cmul(cadd(f[0], f[1]), cadd(g[0], g[1])), a, c);
@@ -540,7 +538,7 @@ const LO_MASK: u64 = 0x0000_0000_ffff_ffff;
 /// uses subtractions producing signed intermediates; we accept i128
 /// here for safety and let the reduction normalise.
 #[inline(always)]
-fn reduce_i128(n: i128) -> u64 {
+const fn reduce_i128(n: i128) -> u64 {
     n.rem_euclid(P as i128) as u64
 }
 

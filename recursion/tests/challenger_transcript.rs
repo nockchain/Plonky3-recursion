@@ -1759,14 +1759,13 @@ mod goldilocks_d2 {
             .set_public_inputs(&[sample_ext_expected(false)])
             .unwrap();
         let bad_traces = bad_runner.run().unwrap();
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(Ok(bad_proof)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             prover.prove_all_tables(&bad_traces, &circuit_prover_data)
         })) {
-            Ok(Ok(bad_proof)) => assert!(
+            assert!(
                 prover.verify_all_tables::<EF>(&bad_proof).is_err(),
                 "verification accepted prover-selected sample_ext coefficients"
-            ),
-            Ok(Err(_)) | Err(_) => {}
+            );
         }
     }
 

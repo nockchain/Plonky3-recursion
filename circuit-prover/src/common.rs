@@ -154,7 +154,9 @@ where
         reduce_lanes_if_dummy("Public", public_rows <= 1, packing.public_lanes());
 
     let alu_empty = preprocessed.primitive[alu_idx].is_empty();
-    let effective_alu_lanes = reduce_lanes_if_dummy("ALU", alu_empty, packing.alu_lanes());
+    // Match the prover's dummy-table lane rule, including a single logical ALU row.
+    let alu_only_dummy = preprocessed.primitive[alu_idx].len() <= 12;
+    let effective_alu_lanes = reduce_lanes_if_dummy("ALU", alu_only_dummy, packing.alu_lanes());
 
     let w_binomial = ExtF::extract_w();
 

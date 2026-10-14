@@ -7,7 +7,7 @@
 //! five-row permutation window equals `nockchain_math::tip5::permute_5round`
 //! bit-for-bit (asserted by the `air_lookup::tests` native-equivalence gate).
 //!
-//! **Parallelism (2026-05-21).** The `P` permutation rows are
+//! **Parallelism.** The `P` permutation rows are
 //! filled in parallel via `par_chunks_exact_mut + par_fold_reduce`
 //! when the `parallel` feature is on:
 //!
@@ -26,7 +26,7 @@
 //! is byte-for-byte identical to the serial path's output for any
 //! input — both the trace cells (per-row, deterministic) and the
 //! L-table multiplicities (sum reduction is order-invariant). The
-//! `air_lookup::tests` native-equivalence + the C2 Tip5 AIR KAT
+//! `air_lookup::tests` native-equivalence and Tip5 AIR known-answer
 //! gates remain the binding correctness checks; parallel just
 //! re-orders the work.
 
@@ -45,7 +45,7 @@ use crate::tip5_spec::{
 const P: u128 = P_GOLDILOCKS as u128;
 
 #[inline]
-fn modpow(mut base: u128, mut exp: u128) -> u128 {
+const fn modpow(mut base: u128, mut exp: u128) -> u128 {
     base %= P;
     let mut acc = 1u128;
     while exp > 0 {
@@ -58,16 +58,16 @@ fn modpow(mut base: u128, mut exp: u128) -> u128 {
     acc
 }
 #[inline]
-fn finv(a: u128) -> u128 {
+const fn finv(a: u128) -> u128 {
     let a = a % P;
     if a == 0 { 0 } else { modpow(a, P - 2) }
 }
 #[inline]
-fn fmul(a: u64, b: u64) -> u64 {
+const fn fmul(a: u64, b: u64) -> u64 {
     ((a as u128) * (b as u128) % P) as u64
 }
 #[inline]
-fn fadd(a: u64, b: u64) -> u64 {
+const fn fadd(a: u64, b: u64) -> u64 {
     (((a as u128) + (b as u128)) % P) as u64
 }
 
@@ -79,15 +79,15 @@ const SPLIT_BC: usize = NS * 2 * NBYTES;
 const C_SPLIT: usize = C_IN + STATE_SIZE;
 const C_INV: usize = C_SPLIT + SPLIT_BC;
 #[inline]
-fn b_col(t: usize, k: usize) -> usize {
+const fn b_col(t: usize, k: usize) -> usize {
     C_SPLIT + t * (2 * NBYTES) + k
 }
 #[inline]
-fn c_col(t: usize, k: usize) -> usize {
+const fn c_col(t: usize, k: usize) -> usize {
     C_SPLIT + t * (2 * NBYTES) + NBYTES + k
 }
 #[inline]
-fn inv_col(t: usize) -> usize {
+const fn inv_col(t: usize) -> usize {
     C_INV + t
 }
 #[inline]
@@ -151,6 +151,25 @@ fn fill_perm_rows(
     }
 }
 
+/// Generate the fixed lookup table and round selectors from the logical operation count.
+pub fn generate_lookup_preprocessed(num_ops: usize) -> (usize, Vec<Goldilocks>) {
+    let height = (TABLE_ROWS + num_ops * NUM_ROUNDS).next_power_of_two();
+    let mut prep = vec![Goldilocks::new(0); height * PREP_WIDTH];
+    for (i, tbl) in LOOKUP_TABLE.iter().enumerate() {
+        prep[i * PREP_WIDTH] = Goldilocks::new(1);
+        prep[i * PREP_WIDTH + 1] = Goldilocks::new(i as u64);
+        prep[i * PREP_WIDTH + 2] = Goldilocks::new(*tbl as u64);
+    }
+    for pi in 0..num_ops {
+        for round in 0..NUM_ROUNDS {
+            let base = (TABLE_ROWS + pi * NUM_ROUNDS + round) * PREP_WIDTH;
+            prep[base + 3] = Goldilocks::new(1);
+            prep[base + 4 + round] = Goldilocks::new(1);
+        }
+    }
+    (height, prep)
+}
+
 /// Generate `(main_trace, preprocessed_flat)` for `inputs`.
 ///
 /// `preprocessed_flat` is row-major `PREP_WIDTH`-wide, height = main
@@ -167,28 +186,9 @@ pub fn generate_lookup_trace(
     let width = tip5_lookup_air_width();
     let p = inputs.len();
     let round_rows = p * NUM_ROUNDS;
-    let height = (TABLE_ROWS + round_rows).max(1).next_power_of_two();
-
+    let (height, prep) = generate_lookup_preprocessed(p);
     let mut main = vec![Goldilocks::new(0); height * width];
-    let mut prep = vec![Goldilocks::new(0); height * PREP_WIDTH];
     let mds = mds_matrix();
-
-    // ---- preprocessed verifier-fixed L-table on rows [0, 256) ----
-    // Serial fill: only TABLE_ROWS=256 rows, ~negligible compared
-    // to the heavy permutation work below.
-    for (i, tbl) in LOOKUP_TABLE.iter().enumerate() {
-        prep[i * PREP_WIDTH] = Goldilocks::new(1); // IS_TABLE
-        prep[i * PREP_WIDTH + 1] = Goldilocks::new(i as u64); // TIN
-        prep[i * PREP_WIDTH + 2] = Goldilocks::new(*tbl as u64); // TOUT
-    }
-    for pi in 0..p {
-        for round in 0..NUM_ROUNDS {
-            let row = TABLE_ROWS + pi * NUM_ROUNDS + round;
-            let base = row * PREP_WIDTH;
-            prep[base + 3] = Goldilocks::new(1); // IS_ROUND
-            prep[base + 4 + round] = Goldilocks::new(1);
-        }
-    }
 
     // ---- permutation rows [TABLE_ROWS, TABLE_ROWS + p) — PARALLEL ----
     //

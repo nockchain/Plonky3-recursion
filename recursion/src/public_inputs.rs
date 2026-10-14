@@ -650,6 +650,35 @@ where
         }
     }
 
+    /// Allocate canonical targets without any proof values or witness execution.
+    pub fn allocate_from_shape(
+        circuit: &mut CircuitBuilder<SC::Challenge>,
+        shape: &crate::shape::BatchProofShape,
+        common_data: &CommonData<SC>,
+        air_public_counts: &[usize],
+    ) -> Self
+    where
+        Comm: crate::shape::StructuralRecursive<SC::Challenge>,
+        OpeningProof: crate::shape::StructuralRecursive<SC::Challenge>,
+    {
+        assert_eq!(
+            air_public_counts.len(),
+            shape.instances.len(),
+            "public input count must match number of instances"
+        );
+        let air_public_targets = air_public_counts
+            .iter()
+            .map(|&count| (0..count).map(|_| circuit.public_input()).collect())
+            .collect();
+        let proof_targets = BatchProofTargets::allocate_from_shape(circuit, shape);
+        let common_data = CommonDataTargets::<SC, Comm>::new(circuit, common_data);
+        Self {
+            air_public_targets,
+            proof_targets,
+            common_data,
+        }
+    }
+
     /// Packs concrete values into public inputs for batch verification.
     ///
     /// # Parameters

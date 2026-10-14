@@ -1,5 +1,5 @@
 //! Circuit-prover wrapper AIR for the lookup-table 5-round Tip5
-//! permutation (C2.3 / M-S4).
+//! permutation.
 //!
 //! This is the **faithful mechanical mirror** of the Poseidon1 D=1
 //! circuit-AIR → batch-STARK bridge, specialised to recursive Tip5
@@ -146,11 +146,12 @@ pub fn build_tip5_circuit_main_with_mmcs_bits<F>(
     let width = lookup_width + TIP5_CIRCUIT_EXTRA_MAIN_COLS;
     let mut values = Goldilocks::zero_vec(height * width);
 
-    for r in 0..height {
-        let src = r * lookup_width;
-        let dst = r * width;
-        values[dst..dst + lookup_width]
-            .copy_from_slice(&lookup_main.values[src..src + lookup_width]);
+    for (src, dst) in lookup_main.values.into_iter().zip(
+        values
+            .chunks_exact_mut(width)
+            .flat_map(|row| &mut row[..lookup_width]),
+    ) {
+        *dst = src;
     }
 
     let mmcs_col = lookup_width;
@@ -393,14 +394,14 @@ where
 
         let mut bit_lookup: Vec<AB::Expr> = Vec::with_capacity(WITNESS_EXT_D + 1);
         bit_lookup.push(mmcs_bit_idx);
-        bit_lookup.push(mmcs_bit.clone());
+        bit_lookup.push(mmcs_bit);
         for _ in 0..(WITNESS_EXT_D - 1) {
             bit_lookup.push(AB::Expr::ZERO);
         }
         builder.push_interaction(
             "WitnessChecks",
             bit_lookup,
-            Count::bounded(-(mmcs_bit_ctl.clone() * kind.clone()), 1),
+            Count::bounded(-(mmcs_bit_ctl * kind.clone()), 1),
         );
 
         // Input limb SENDS: `[idx, value, ZERO×(WITNESS_EXT_D − 1)]`,
